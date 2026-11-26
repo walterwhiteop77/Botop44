@@ -1,17 +1,8 @@
-FROM python:3.12.2
-
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends mediainfo libmediainfo0v5 libmediainfo-dev ca-certificates && \
-    ldconfig && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
-
-WORKDIR /DreamxBotz
-
+FROM python:3.11-slim
+WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir --upgrade pip --root-user-action=ignore && \
-    pip install --no-cache-dir -r requirements.txt --root-user-action=ignore
-
+RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
-
-CMD ["python3", "bot.py"]
+ENV PORT=8080
+EXPOSE 8080
+CMD ["python", "-m", "bot"]
