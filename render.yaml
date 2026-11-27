@@ -3,6 +3,7 @@ services:
     name: guardbot
     env: docker
     plan: free
+    healthCheckPath: /health
     envVars:
       - key: API_ID
         sync: false
@@ -13,4 +14,6 @@ services:
       - key: MONGO_URI
         sync: false
       - key: OWNER_IDS
+        sync: false
+      - key: SESSION_SECRET
         sync: false

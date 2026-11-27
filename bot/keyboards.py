@@ -1,26 +1,45 @@
 from pyrogram.types import InlineKeyboardMarkup as M, InlineKeyboardButton as B
+from .utils import clip
 
 
 def verify_kb():
-    return M([[B("🔐 Verify", callback_data="verify")],
-              [B("ℹ️ Help", callback_data="help")]])
+    return M([
+        [B("🔐 Verify", callback_data="verify")],
+        [B("ℹ️ Help", callback_data="help")],
+    ])
 
 
-def worker_home(groups, left, limit):
+def cancel_kb(cb: str = "cancel"):
+    return M([[B("❎ Cancel", callback_data=cb)]])
+
+
+def help_kb(logged_in: bool = False):
+    if logged_in:
+        return M([[B("⬅️ Back", callback_data="home")]])
+    return verify_kb()
+
+
+def worker_home(groups, left: int, limit: int):
     rows = []
     for g in groups:
         state = "🟢 ON" if g.get("protected") else "🔴 OFF"
-        rows.append([B(f"{g.get('title', g['chat_id'])} — {state}", callback_data=f"g:{g['chat_id']}")])
-    rows.append([B(f"📊 Toggles left today: {left}/{limit}", callback_data="noop")])
-    rows.append([B("🔄 Refresh", callback_data="home"), B("🚪 Logout", callback_data="logout")])
+        title = clip(g.get("title") or g["chat_id"], 28)
+        rows.append([B(f"{title} — {state}", callback_data=f"g:{g['chat_id']}")])
+    rows.append([B(f"📊 Unlocks left today: {left}/{limit}", callback_data="noop")])
+    rows.append([B("🔄 Refresh", callback_data="home"), B("ℹ️ Help", callback_data="help")])
+    rows.append([B("🚪 Logout", callback_data="logout")])
     return M(rows)
 
 
-def group_kb(chat_id, protected):
+def group_kb(chat_id: int, protected: bool):
+    toggle_btn = (
+        B("🔴 Turn OFF restriction", callback_data=f"off:{chat_id}")
+        if protected
+        else B("🟢 Turn ON restriction", callback_data=f"on:{chat_id}")
+    )
     return M([
-        [B("🟢 Turn ON restriction", callback_data=f"on:{chat_id}")] if not protected else
-        [B("🔴 Turn OFF restriction", callback_data=f"off:{chat_id}")],
-        [B("⬅️ Back", callback_data="home")],
+        [toggle_btn],
+        [B("🔄 Refresh", callback_data=f"g:{chat_id}"), B("⬅️ Back", callback_data="home")],
     ])
 
 
@@ -39,5 +58,75 @@ def admin_kb():
     ])
 
 
-def back_admin():
-    return M([[B("⬅️ Admin panel", callback_data="a:home")]])
+def back_admin(cancel: bool = False):
+    label = "❎ Cancel" if cancel else "⬅️ Admin panel"
+    return M([[B(label, callback_data="a:home")]])
+
+
+def admin_workers_kb(items):
+    rows = []
+    for w, used in items:
+        lid = w["login_id"]
+        icon = "✅" if w.get("active") else "⛔"
+        rows.append([B(f"{icon} {clip(lid, 22)} ({used} today)", callback_data=f"a:w:{lid}")])
+    rows.append([B("➕ Add worker", callback_data="a:addw"), B("🔄 Refresh", callback_data="a:workers")])
+    rows.append([B("⬅️ Admin panel", callback_data="a:home")])
+    return M(rows)
+
+
+def admin_worker_detail_kb(w: dict):
+    lid = w["login_id"]
+    active = bool(w.get("active"))
+    bind_btn = (
+        B("🔓 Unbind TG ID", callback_data=f"a:wub:{lid}")
+        if w.get("tg_id")
+        else B("🔗 Bind TG ID", callback_data=f"a:wb:{lid}")
+    )
+    return M([
+        [B("⛔ Disable" if active else "✅ Enable", callback_data=f"a:wt:{lid}"),
+         B("🔁 Reset today", callback_data=f"a:wr:{lid}")],
+        [bind_btn, B("🔑 New secret", callback_data=f"a:wp:{lid}")],
+        [B("🗑 Delete worker", callback_data=f"a:wd:{lid}")],
+        [B("⬅️ Workers", callback_data="a:workers")],
+    ])
+
+
+def admin_groups_kb(groups):
+    rows = []
+    for g in groups:
+        state = "🟢 ON" if g.get("protected") else "🔴 OFF"
+        title = clip(g.get("title") or g["chat_id"], 28)
+        rows.append([B(f"{title} — {state}", callback_data=f"a:g:{g['chat_id']}")])
+    rows.append([B("🔄 Refresh", callback_data="a:groups"), B("⬅️ Admin panel", callback_data="a:home")])
+    return M(rows)
+
+
+def admin_group_detail_kb(g: dict):
+    cid = g["chat_id"]
+    protected = bool(g.get("protected"))
+    toggle_btn = (
+        B("🔴 Turn OFF restriction", callback_data=f"a:goff:{cid}")
+        if protected
+        else B("🟢 Turn ON restriction", callback_data=f"a:gon:{cid}")
+    )
+    return M([
+        [toggle_btn],
+        [B("👮 Promote helper", callback_data=f"a:gprom:{cid}"), B("🔄 Sync status", callback_data=f"a:g:{cid}")],
+        [B("🗑 Remove group", callback_data=f"a:gdel:{cid}")],
+        [B("⬅️ Groups", callback_data="a:groups")],
+    ])
+
+
+def admin_admins_kb(admin_ids: list[int], can_manage: bool):
+    rows = []
+    if can_manage:
+        for aid in admin_ids:
+            rows.append([B(f"🗑 Remove admin {aid}", callback_data=f"a:deladmin:{aid}")])
+    rows.append([B("⬅️ Admin panel", callback_data="a:home")])
+    return M(rows)
+
+
+def admin_logs_kb():
+    return M([
+        [B("🔄 Refresh", callback_data="a:logs"), B("⬅️ Admin panel", callback_data="a:home")],
+    ])
