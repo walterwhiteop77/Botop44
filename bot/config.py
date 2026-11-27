@@ -28,6 +28,7 @@ DB_NAME = os.environ.get("DB_NAME", "guardbot").strip() or "guardbot"
 OWNER_IDS = _parse_ids(os.environ.get("OWNER_IDS", ""))
 SESSION_STRING = os.environ.get("SESSION_STRING", "").strip()
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "").strip()
+PAYMENT_CHANNEL_ID = _env_int("PAYMENT_CHANNEL_ID", 0)
 PORT = _env_int("PORT", 8080)
 
 # Defaults (admins can change these from the bot; stored in MongoDB)
@@ -40,4 +41,13 @@ DEFAULT_SETTINGS = {
     "welcome_enabled": True,
     "welcome_text": "Welcome {mention} to {chat}! Please read the rules.",
     "warn_limit": 3,
+    "payment_channel_id": PAYMENT_CHANNEL_ID,
+    "auto_remove_expired": True,
+    "remind_before_hours": 24,
 }
+
+# Seeded into MongoDB on first boot (editable anytime via /admin -> Set Prices or /setprice)
+DEFAULT_PLANS = [
+    {"plan_id": "monthly", "name": "Monthly Subscription", "kind": "monthly", "days": 30, "price": "₹299", "active": True},
+    {"plan_id": "onetime", "name": "One-Time Subscription", "kind": "onetime", "days": 0, "price": "₹999", "active": True},
+]

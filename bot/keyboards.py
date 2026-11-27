@@ -4,8 +4,8 @@ from .utils import clip
 
 def verify_kb():
     return M([
-        [B("🔐 Verify", callback_data="verify")],
-        [B("ℹ️ Help", callback_data="help")],
+        [B("💎 Buy Membership", callback_data="pay:start"), B("📋 My Subscription", callback_data="pay:my")],
+        [B("🔐 Worker Verify", callback_data="verify"), B("ℹ️ Help", callback_data="help")],
     ])
 
 
@@ -47,6 +47,7 @@ def admin_kb():
     return M([
         [B("👷 Workers", callback_data="a:workers"), B("➕ Add worker", callback_data="a:addw")],
         [B("👥 Groups", callback_data="a:groups"), B("📜 Logs", callback_data="a:logs")],
+        [B("💳 Payments & Subs", callback_data="p:home"), B("💰 Set Prices", callback_data="p:pricing")],
         [B("⏱ Auto-ON time", callback_data="a:set:auto_on_minutes"),
          B("🔢 Daily limit", callback_data="a:set:daily_limit")],
         [B("⌛ Session time", callback_data="a:set:session_minutes"),

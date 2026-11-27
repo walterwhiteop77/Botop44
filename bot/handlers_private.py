@@ -57,8 +57,9 @@ STATE = _State()
 CI = db.CI
 
 NOT_AUTH = (
-    "⛔ <b>You are not an authorised worker.</b>\n\n"
-    "If you are authorised, tap <b>Verify</b> below and log in with your Login ID and Secret Key."
+    "👋 <b>Welcome to GuardBot</b>\n\n"
+    "• <b>Members:</b> Tap <b>Buy Membership</b> to subscribe with a Google Pay recharge code or Amazon gift card and get your single-use join link.\n"
+    "• <b>Authorised Workers:</b> Tap <b>Worker Verify</b> to log in with your staff Login ID & Secret Key."
 )
 
 
@@ -303,6 +304,10 @@ def register(app: Client):
             await db.log("login_ok", uid, w["login_id"])
             t, k = await worker_home_text(uid)
             return await m.reply("🎉 Verified!\n\n" + t, reply_markup=k)
+        if step.startswith("pay_"):
+            from . import payments
+            if await payments.user_step(client, m, st):
+                return
         # admin & userbot steps are handled in handlers_admin
         from .handlers_admin import admin_step
         await admin_step(client, m, st)
@@ -310,13 +315,18 @@ def register(app: Client):
 
 HELP = """<b>🤖 GuardBot help</b>
 
+<b>Members (Subscriptions)</b>
+/buy or /subscribe – buy a monthly/weekly pass with Google Pay recharge code or Amazon gift card
+/mysub – view your active membership status & expiry time
+Paid members receive a single-use join link as regular group members only (no worker controls) and are automatically removed when their subscription ends.
+
 <b>Workers</b>
 /start – open panel • /logout – end session • /cancel – stop current input
-Verify → Login ID → Secret Key → turn "Restrict saving content" ON/OFF.
+Worker Verify → Login ID → Secret Key → turn "Restrict saving content" ON/OFF.
 When turned OFF, protection turns back ON automatically after the configured minutes.
 Each worker has a daily OFF unlock limit (turning protection back ON is always free).
 
-<b>Admins</b> – /admin (panel), /userbot, /addworker id secret [name], /delworker id, /bindworker id tg_id, /workers, /addadmin user_id, /deladmin user_id
+<b>Admins</b> – /admin (panel), /userbot, /setpaychannel, /addworker id secret [name], /delworker id, /bindworker id tg_id, /workers, /addadmin user_id, /deladmin user_id
 
 <b>In groups</b> (group admins)
 /register – link group to the bot • /status

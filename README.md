@@ -1,39 +1,36 @@
-# GuardBot – Telegram group management bot (Python + MongoDB)
+# GuardBot – Telegram group management & paid membership bot (Python + MongoDB)
 
-Main feature: authorised **workers** log in to the bot (Login ID + Secret Key) and turn the group's
-**"Restrict saving content"** ON/OFF. When a worker turns it OFF, it turns **back ON automatically after 5 minutes**,
-and each worker can unlock (turn OFF) up to **3 times a day** (turning protection back ON is always allowed).
-Admins change all of this from inside the bot (`/admin`).
+Two cleanly separated systems in one bot:
+1. **Worker Restriction Control**: Authorised **workers** log in (Login ID + Secret Key) to temporarily toggle a group's **"Restrict saving content"** ON/OFF (auto-re-enables after 5 minutes, daily OFF unlock limit).
+2. **Paid Monthly & One-Time Membership (Google Pay Recharge Code & Amazon Gift Card)**: Regular users submit a redeem code via `/buy` or **Buy Membership** → Admins set **Monthly** and **One-Time (Lifetime)** prices in `/admin` → **💰 Set Prices** (`/setprice`) and verify codes in a dedicated **Admin Review Channel** → Bot sends a **single-user (1-use) join link** → Bot tracks monthly durations and **automatically removes expired monthly members** while keeping one-time lifetime members active. Paid members get **member-only group access** and never receive worker or admin privileges.
 
 ## Features
-- Verify button → Login ID → Secret Key (message auto-deleted, non-blocking bcrypt hash in DB, lockout after 5 wrong tries)
-- Login sessions with expiry, optional binding of a worker to one Telegram account (`/bindworker` or via `/admin`)
-- Per-group ON/OFF buttons, live Telegram status sync & countdown, restart-safe auto-ON timer with failure backoff, case-insensitive Login IDs
-- Full inline Admin panel: add/disable/delete workers, reset secret or daily usage, bind/unbind TG ID, manage & toggle groups, change auto-ON time, daily limit, session time, warn limit, welcome text, owner-only admin management, view & refresh logs
-- Group tools: `/register`, `/status`, `/ban`, `/unban`, `/kick`, `/mute [min]`, `/unmute`, `/warn`, `/unwarn`, `/pin`, `/unpin`, `/del`, `/purge` (capped at 500), `/lock`, `/unlock`, `/rules`, `/setrules`, welcome messages
+- **Payments, Pricing Panel & Subscriptions**:
+  - Dedicated **Admin Pricing Panel** (`/admin` → **💰 Set Prices** or `/setprice`) to set and toggle prices for **Monthly Subscription** (customizable days, default 30d) and **One-Time Subscription** (lifetime access, no expiry), plus custom extra plans
+  - Supports **Google Pay Recharge Code** and **Amazon Gift Card**
+  - Duplicate-code protection + immediate deletion of user's code message
+  - Dedicated Admin Review Channel (`PAYMENT_CHANNEL_ID` or `/setpaychannel`) with one-tap **✅ Verify & Send Join Link** and **❌ Reject** buttons
+  - Issues true single-user (`member_limit=1`), 24h expiring invite links
+  - Strict role isolation: subscribers are regular group members only (cannot access Worker Verify or `/admin`)
+  - Automated expiry analyzer: sends 24h renewal warning DM and automatically kicks expired monthly members (allowing rejoin upon renewal); skips one-time lifetime members safely
+- **Worker Verification & Restriction Toggle**:
+  - Verify button → Login ID → Secret Key (auto-deleted, non-blocking bcrypt hash, lockout after 5 wrong tries)
+  - Per-group ON/OFF buttons, live Telegram status sync, restart-safe auto-ON timer, helper userbot peer-cache warmup
+- **Admin Panel & Group Tools**:
+  - Manage workers, admins (owner-only), groups, payments, plans, subscribers, helper account, and logs
+  - Group commands: `/register`, `/status`, `/ban`, `/unban`, `/kick`, `/mute [min]`, `/unmute`, `/warn`, `/unwarn`, `/pin`, `/unpin`, `/del`, `/purge`, `/lock`, `/unlock`, `/rules`, `/setrules`, welcome messages
 
 ## Setup
 1. Create a bot with @BotFather → `BOT_TOKEN`. Get `API_ID`/`API_HASH` from https://my.telegram.org.
 2. Create a free MongoDB Atlas cluster → `MONGO_URI` (allow access from `0.0.0.0/0`).
-3. Put your Telegram user ID (get it from @userinfobot) in `OWNER_IDS`.
+3. Put your Telegram user ID (from @userinfobot) in `OWNER_IDS`.
 4. Copy `.env.example` to `.env` and fill it in.
-5. Add the bot to your group as **admin** with "Change group info", "Ban users", "Delete messages", "Pin messages", and "Add new admins".
-   Send `/register` in the group.
-6. In DM with the bot: `/admin` → **Add worker** → `worker1 MySecret123 Rahul`.
-7. The worker opens the bot → **Verify** → enters `worker1` → `MySecret123` → taps ON/OFF.
-
-## Helper account (required for the restriction toggle)
-Telegram bots cannot reliably change "Restrict saving content", so a spare Telegram account does it:
-1. `/admin` → **🤖 Helper account** (or `/userbot`) → **Login helper account**.
-2. Send its phone number (`+91...`), then the login code **with spaces** (`1 2 3 4 5`), then the 2FA password if it has one.
-3. Tap **Add helper as admin in all groups** (the bot needs the "Add new admins" right). New groups do this automatically on `/register`.
-
-The session is encrypted at rest in MongoDB and restored automatically after restarts (with automatic dialog peer-cache warmup). `SESSION_STRING` env still works as an alternative.
+5. Add the bot to your target group(s) as **admin** with **Change group info**, **Ban users**, **Delete messages**, **Pin messages**, **Invite users via link**, and **Add new admins**. Send `/register` in the group.
+6. Create a private **Admin Review Channel**, add the bot as admin (with Post/Edit messages), and either set `PAYMENT_CHANNEL_ID` in `.env` or run `/setpaychannel` inside the channel (or set it via `/admin` → **Payments & Subscriptions**).
+7. Set up your helper userbot in `/admin` → **🤖 Helper account** (`/userbot`).
 
 ## Run
 - **VPS / local:** `pip install -r requirements.txt && python -m bot`
-- **Render:** New → Web Service from this repo (Docker). Add env vars. Health check `/health` (or `/`). Note: on Render's free plan, ping `/health` every ~10 min to prevent sleep.
+- **Render:** New → Web Service from this repo (Docker). Add env vars. Health check `/health`. (On free tier, ping `/health` every ~10 min to keep polling & expiry checks active.)
 - **Koyeb:** Deploy from GitHub with the Dockerfile, set env vars, port `8080`.
 - **Heroku-style hosts:** `Procfile` included (`worker: python -m bot`).
-
-Bot uses long polling, so no webhook setup is needed. Keep one instance running only.

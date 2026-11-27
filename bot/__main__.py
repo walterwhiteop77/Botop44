@@ -4,7 +4,7 @@ from datetime import timedelta
 from aiohttp import web
 from pyrogram import Client, idle, enums
 from . import config, db, protect
-from . import handlers_private, handlers_admin, handlers_group, userbot
+from . import handlers_private, handlers_admin, handlers_group, userbot, payments
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("guardbot")
@@ -33,7 +33,6 @@ async def auto_on_loop():
                     log.info("auto-on %s -> OK", cid)
                 else:
                     fails = int(g.get("auto_on_fail_count", 0) or 0) + 1
-                    # Exponential backoff (30s, 60s, 120s, ... capped at 10 minutes)
                     delay_secs = min(30 * (2 ** (fails - 1)), 600)
                     await db.groups.update_one(
                         {"chat_id": cid},
@@ -54,6 +53,18 @@ async def auto_on_loop():
         await asyncio.sleep(15)
 
 
+async def subscription_loop(bot: Client):
+    """Analyzes active subscriptions every 60s: sends 24h expiry reminders and removes expired members."""
+    while True:
+        try:
+            await payments.check_expired_subscriptions(bot)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            log.exception("subscription loop error: %s", e)
+        await asyncio.sleep(60)
+
+
 # Backward-compatible alias
 auto_off_loop = auto_on_loop
 
@@ -71,6 +82,7 @@ async def health_server():
 
 async def main():
     await db.init_indexes()
+    await db.ensure_default_plans()
     await handlers_private.STATE.load()
     bot = Client(
         "guardbot",
@@ -84,22 +96,25 @@ async def main():
     handlers_admin.register(bot)
     handlers_group.register(bot)
     userbot.register(bot)
+    payments.register(bot)
     protect.register(bot)
 
     runner = await health_server()
     await bot.start()
     await userbot.start_saved()
-    bg_task = asyncio.create_task(auto_on_loop())
+    bg_auto_on = asyncio.create_task(auto_on_loop())
+    bg_subs = asyncio.create_task(subscription_loop(bot))
     me = await bot.get_me()
     log.info("Started as @%s", me.username)
     try:
         await idle()
     finally:
-        bg_task.cancel()
-        try:
-            await bg_task
-        except asyncio.CancelledError:
-            pass
+        for task in (bg_auto_on, bg_subs):
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         await bot.stop()
         await userbot.stop_helper()
         await runner.cleanup()

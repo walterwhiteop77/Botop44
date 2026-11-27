@@ -6,22 +6,33 @@ import secrets
 from datetime import datetime, timezone
 import bcrypt
 from motor.motor_asyncio import AsyncIOMotorClient
-from .config import MONGO_URI, DB_NAME, DEFAULT_SETTINGS, SESSION_SECRET, API_HASH, BOT_TOKEN
+from .config import (
+    MONGO_URI,
+    DB_NAME,
+    DEFAULT_SETTINGS,
+    DEFAULT_PLANS,
+    SESSION_SECRET,
+    API_HASH,
+    BOT_TOKEN,
+)
 
 client = AsyncIOMotorClient(MONGO_URI)
 db = client[DB_NAME]
 
-workers = db.workers        # {login_id, secret_hash, name, tg_id(optional bind), active, created_at}
-admins = db.admins          # {user_id}
-groups = db.groups          # {chat_id, title, active, protected, on_at, enabled_by, disabled_by, rules}
-sessions = db.sessions      # {user_id, login_id, expires_at}
-usage = db.usage            # {login_id, day, count}
-logs = db.logs              # {action, by, login_id, chat_id, extra, at}
-settings_col = db.settings  # {_id: "global", ...}
-warns = db.warns            # {chat_id, user_id, count}
-attempts = db.attempts      # {user_id, count, locked_until}
+workers = db.workers                    # {login_id, secret_hash, name, tg_id(optional bind), active, created_at}
+admins = db.admins                      # {user_id}
+groups = db.groups                      # {chat_id, title, active, protected, on_at, enabled_by, disabled_by, rules}
+sessions = db.sessions                  # {user_id, login_id, expires_at}
+usage = db.usage                        # {login_id, day, count}
+logs = db.logs                          # {action, by, login_id, chat_id, extra, at}
+settings_col = db.settings              # {_id: "global", ...}
+warns = db.warns                        # {chat_id, user_id, count}
+attempts = db.attempts                  # {user_id, count, locked_until}
+plans = db.plans                        # {plan_id, name, days, price, active}
+payment_requests = db.payment_requests  # {req_id, user_id, chat_id, plan_id, method, code, code_norm, status, ...}
+subscriptions = db.subscriptions        # {chat_id, user_id, plan_name, started_at, expires_at, status, reminded_24h, ...}
 
-CI = {"locale": "en", "strength": 2}  # case-insensitive Login ID match
+CI = {"locale": "en", "strength": 2}    # case-insensitive Login ID match
 
 
 def now() -> datetime:
@@ -51,6 +62,17 @@ async def init_indexes():
     await warns.create_index([("chat_id", 1), ("user_id", 1)], unique=True)
     await attempts.create_index("user_id", unique=True)
     await logs.create_index([("at", -1)])
+    await plans.create_index("plan_id", unique=True)
+    await payment_requests.create_index("req_id", unique=True)
+    await payment_requests.create_index("status")
+    await payment_requests.create_index("code_norm")
+    await subscriptions.create_index([("chat_id", 1), ("user_id", 1)], unique=True)
+    await subscriptions.create_index([("status", 1), ("expires_at", 1)])
+
+
+async def ensure_default_plans():
+    for p in DEFAULT_PLANS:
+        await plans.update_one({"plan_id": p["plan_id"]}, {"$setOnInsert": dict(p)}, upsert=True)
 
 
 # ---------- settings ----------
@@ -117,7 +139,6 @@ def decrypt_session(stored: str) -> str:
     if not stored:
         return ""
     if not stored.startswith("enc1:"):
-        # Backward compatibility with legacy plaintext sessions in MongoDB
         return stored
     raw = base64.urlsafe_b64decode(stored[5:].encode("ascii"))
     if len(raw) < 48:

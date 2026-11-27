@@ -24,9 +24,17 @@ async def panel_text() -> str:
     s = await db.get_settings()
     nw = await db.workers.count_documents({})
     ng = await db.groups.count_documents({"active": True})
+    ns = await db.subscriptions.count_documents({"status": "active"})
+    np = await db.payment_requests.count_documents({"status": "pending"})
+    m_plan = await db.plans.find_one({"plan_id": "monthly"}) or {}
+    o_plan = await db.plans.find_one({"plan_id": "onetime"}) or {}
+    m_price = utils.esc(m_plan.get("price", "₹299"))
+    o_price = utils.esc(o_plan.get("price", "₹999"))
     auto_str = f"{s['auto_on_minutes']} min" if s["auto_on_minutes"] > 0 else "Disabled"
     return (
         f"🛡 <b>Admin panel</b>\n\nWorkers: {nw} • Groups: {ng}\n"
+        f"💳 Subscribers: {ns} • Pending payments: {np}\n"
+        f"💰 Prices: Monthly <b>{m_price}</b> • One-Time <b>{o_price}</b>\n"
         f"⏱ Auto-ON after: {auto_str}\n🔢 Daily unlock limit: {s['daily_limit']}\n"
         f"⌛ Session: {s['session_minutes']} min\n⚠️ Warn limit: {s['warn_limit']}\n"
         f"👋 Welcome: {'ON' if s['welcome_enabled'] else 'OFF'}"
@@ -151,6 +159,9 @@ async def admin_step(client, m: Message, st: dict):
     if step.startswith("ub_"):
         from . import userbot
         return await userbot.step(client, m, st)
+    if step.startswith("p_"):
+        from . import payments
+        return await payments.admin_step(client, m, st)
 
     if step == "a_addw":
         parts = m.text.split(maxsplit=2)
