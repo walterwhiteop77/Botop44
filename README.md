@@ -1,13 +1,13 @@
 # GuardBot – Telegram group management bot (Python + MongoDB)
 
 Main feature: authorised **workers** log in to the bot (Login ID + Secret Key) and turn the group's
-**"Restrict saving content"** ON/OFF. It turns **OFF automatically after 5 minutes**, and each worker can toggle
+**"Restrict saving content"** ON/OFF. When a worker turns it OFF, it turns **back ON automatically after 5 minutes**, and each worker can toggle
 only **3 times a day**. Admins change all of this from inside the bot (`/admin`).
 
 ## Features
 - Verify button → Login ID → Secret Key (message auto-deleted, bcrypt-hashed in DB, lockout after 5 wrong tries)
 - Login sessions with expiry, optional binding of a worker to one Telegram account (`/bindworker`)
-- Per-group ON/OFF buttons, live status & countdown, restart-safe auto-off timer
+- Per-group ON/OFF buttons, live status & countdown, restart-safe auto-ON timer, case-insensitive Login IDs
 - Admin panel: add/disable/delete workers, reset usage, change auto-off time, daily limit, session time,
   warn limit, welcome text, add admins, view groups & logs
 - Group tools: /register /status /ban /unban /kick /mute [min] /unmute /warn /unwarn /pin /unpin /del /purge
@@ -23,8 +23,12 @@ only **3 times a day**. Admins change all of this from inside the bot (`/admin`)
 6. In DM with the bot: `/admin` → **Add worker** → `worker1 MySecret123 Rahul`.
 7. The worker opens the bot → **Verify** → enters `worker1` → `MySecret123` → taps ON/OFF.
 
-> If Telegram refuses the toggle from the bot account, generate a `SESSION_STRING` for a helper user account
-> (`python gen_session.py`), make that account admin in the group, and set it in env. The bot falls back to it.
+## Helper account (required for the restriction toggle)
+Telegram bots cannot change "Restrict saving content", so a normal (spare) Telegram account does it:
+1. `/admin` → **🤖 Helper account** (or `/userbot`) → **Login helper account**.
+2. Send its phone number (`+91...`), then the login code **with spaces** (`1 2 3 4 5`), then the 2FA password if it has one.
+3. Tap **Add helper as admin in all groups** (the bot needs the "Add new admins" right). New groups do this on `/register`.
+The session is saved in MongoDB and restored automatically after restarts. `SESSION_STRING` env still works as an alternative.
 
 ## Run
 - **VPS / local:** `pip install -r requirements.txt && python -m bot`

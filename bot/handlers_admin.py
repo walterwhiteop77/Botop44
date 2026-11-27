@@ -3,11 +3,11 @@ from pyrogram import Client, filters
 from pyrogram.types import Message, CallbackQuery
 from pymongo.errors import DuplicateKeyError
 from . import db, utils, keyboards as kb
-from .handlers_private import STATE
+from .handlers_private import STATE, CI
 
-NUM_KEYS = {"auto_off_minutes": (0, 1440), "daily_limit": (1, 100),
+NUM_KEYS = {"auto_on_minutes": (0, 1440), "daily_limit": (1, 100),
             "session_minutes": (1, 1440), "warn_limit": (1, 20)}
-LABELS = {"auto_off_minutes": "Auto-off minutes (0 = never)", "daily_limit": "Daily toggle limit per worker",
+LABELS = {"auto_on_minutes": "Auto-ON minutes after OFF (0 = never)", "daily_limit": "Daily toggle limit per worker",
           "session_minutes": "Login session minutes", "warn_limit": "Warns before ban",
           "welcome_text": "Welcome text ({mention}, {chat} allowed)"}
 
@@ -17,13 +17,16 @@ async def panel_text():
     nw = await db.workers.count_documents({})
     ng = await db.groups.count_documents({})
     return (f"🛡 <b>Admin panel</b>\n\nWorkers: {nw} • Groups: {ng}\n"
-            f"⏱ Auto-off: {s['auto_off_minutes']} min\n🔢 Daily limit: {s['daily_limit']}\n"
+            f"⏱ Auto-ON after: {s['auto_on_minutes']} min\n🔢 Daily limit: {s['daily_limit']}\n"
             f"⌛ Session: {s['session_minutes']} min\n⚠️ Warn limit: {s['warn_limit']}\n"
             f"👋 Welcome: {'ON' if s['welcome_enabled'] else 'OFF'}")
 
 
 async def add_worker(login_id, secret, name, by):
     try:
+        login_id = login_id.strip()
+        if await db.workers.find_one({"login_id": login_id}, collation=CI):
+            return False
         await db.workers.insert_one({"login_id": login_id, "secret_hash": db.hash_secret(secret),
                                      "name": name or login_id, "active": True, "created_at": db.now(),
                                      "created_by": by})
@@ -39,6 +42,9 @@ async def admin_step(client, m: Message, st):
         STATE.pop(uid, None)
         return
     step = st["step"]
+    if step.startswith("ub_"):
+        from . import userbot
+        return await userbot.step(client, m, st)
     if step == "a_addw":
         parts = m.text.split(maxsplit=2)
         try:
@@ -46,6 +52,7 @@ async def admin_step(client, m: Message, st):
         except Exception:
             pass
         if len(parts) < 2:
+            STATE.pop(uid, None)
             return await m.reply("Format: <code>login_id secret [name]</code>")
         STATE.pop(uid, None)
         ok = await add_worker(parts[0], parts[1], parts[2] if len(parts) > 2 else "", uid)

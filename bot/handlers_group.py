@@ -36,14 +36,17 @@ def register(app: Client):
                                    {"$set": {"title": m.chat.title, "active": True},
                                     "$setOnInsert": {"protected": bool(m.chat.has_protected_content)}},
                                    upsert=True)
-        await m.reply("✅ Group registered. Authorised workers can now control 'Restrict saving content' from my DM.")
+        from . import userbot
+        ok, err = await userbot.ensure_in_group(c, m.chat.id)
+        note = "Helper account added as admin ✅" if ok else f"Helper account: {err}"
+        await m.reply("✅ Group registered. Authorised workers can now control 'Restrict saving content' from my DM.\n" + note)
 
     @app.on_message(grp & filters.command("status"))
     async def status(_, m: Message):
         g = await db.groups.find_one({"chat_id": m.chat.id})
         if not g:
             return await m.reply("Not registered. Admin: /register")
-        extra = f" (auto-off in {utils.fmt_left(g.get('off_at'))})" if g.get("protected") and g.get("off_at") else ""
+        extra = f" (auto-ON in {utils.fmt_left(g.get('on_at'))})" if not g.get("protected") and g.get("on_at") else ""
         await m.reply(f"🛡 Restrict saving content: {'🟢 ON' if g.get('protected') else '🔴 OFF'}{extra}")
 
     @app.on_message(grp & filters.command(["ban", "unban", "kick", "mute", "unmute", "warn", "unwarn",

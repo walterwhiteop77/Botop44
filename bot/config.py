@@ -14,7 +14,7 @@ PORT = int(os.environ.get("PORT", "8080"))
 
 # Defaults (admins can change these from the bot; stored in MongoDB)
 DEFAULT_SETTINGS = {
-    "auto_off_minutes": 5,      # protection auto turns off after N minutes
+    "auto_on_minutes": 5,      # protection auto turns off after N minutes
     "daily_limit": 3,           # toggles per worker per day
     "session_minutes": 30,      # how long a verified login lasts
     "max_login_attempts": 5,    # failed attempts before temporary lock

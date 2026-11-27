@@ -28,12 +28,13 @@ def admin_kb():
     return M([
         [B("👷 Workers", callback_data="a:workers"), B("➕ Add worker", callback_data="a:addw")],
         [B("👥 Groups", callback_data="a:groups"), B("📜 Logs", callback_data="a:logs")],
-        [B("⏱ Auto-off time", callback_data="a:set:auto_off_minutes"),
+        [B("⏱ Auto-ON time", callback_data="a:set:auto_on_minutes"),
          B("🔢 Daily limit", callback_data="a:set:daily_limit")],
         [B("⌛ Session time", callback_data="a:set:session_minutes"),
          B("⚠️ Warn limit", callback_data="a:set:warn_limit")],
         [B("👋 Welcome text", callback_data="a:set:welcome_text"),
          B("👋 Welcome on/off", callback_data="a:welcome_toggle")],
+        [B("🤖 Helper account (userbot)", callback_data="ub:home")],
         [B("🛡 Admins", callback_data="a:admins"), B("🧹 Reset today's usage", callback_data="a:resetusage")],
     ])
 
