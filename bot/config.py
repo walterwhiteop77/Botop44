@@ -87,8 +87,8 @@ DEFAULT_SETTINGS = {
     "help_text": DEFAULT_HELP_TEXT,
     "buy_text": DEFAULT_BUY_TEXT,
     "payment_info_text": DEFAULT_PAYMENT_INFO_TEXT,
-    "redeem_guide_url": "",
-    "demo_url": "",
+    "amazon_guide_url": "",
+    "gpay_guide_url": "",
     "support_welcome_text": DEFAULT_SUPPORT_WELCOME_TEXT,
 }
 

@@ -13,14 +13,14 @@ NUM_KEYS = {
     "session_minutes": (1, 1440),
     "warn_limit": (1, 20),
 }
-URL_KEYS = {"redeem_guide_url", "demo_url"}
+URL_KEYS = {"amazon_guide_url", "gpay_guide_url"}
 CONTENT_KEYS = {
     "start_text",
     "help_text",
     "buy_text",
     "payment_info_text",
-    "redeem_guide_url",
-    "demo_url",
+    "amazon_guide_url",
+    "gpay_guide_url",
     "support_welcome_text",
 }
 LABELS = {
@@ -33,25 +33,28 @@ LABELS = {
     "help_text": "Bot /help text (supports HTML)",
     "buy_text": "Buy Subscription (MBBS Years) header text",
     "payment_info_text": "Submit Redeem Code page instructions",
-    "redeem_guide_url": "Link for 'How to Get Gift Card / Redeem Code' inline button (https://... or 'clear')",
-    "demo_url": "Default Demo button link (https://... or 'clear')",
+    "amazon_guide_url": "Amazon Gift Card — 'How to Buy' button link (https://... or 'clear')",
+    "gpay_guide_url": "Google Play Recharge Code — 'How to Buy' button link (https://... or 'clear')",
     "support_welcome_text": "Talk with Admin (Live Support) welcome text",
 }
 
 
 async def _content_panel_view():
     st = await db.get_settings()
-    guide = st.get("redeem_guide_url") or ""
-    demo = st.get("demo_url") or ""
-    guide_disp = f"<code>{utils.esc(guide)}</code>" if guide else "<i>Not set (uses built-in guide text)</i>"
-    demo_disp = f"<code>{utils.esc(demo)}</code>" if demo else "<i>Not set (uses per-year Demo URLs)</i>"
+    amzn = (st.get("amazon_guide_url") or "").strip()
+    gpay = (st.get("gpay_guide_url") or "").strip()
+    amzn_disp = f"<code>{utils.esc(amzn)}</code>" if amzn else "<i>Not set</i>"
+    gpay_disp = f"<code>{utils.esc(gpay)}</code>" if gpay else "<i>Not set</i>"
+    courses = [c async for c in db.courses.find({})]
+    demo_set = sum(1 for c in courses if (c.get("demo_url") or "").strip().startswith(("http://", "https://")))
     text = (
         "📝 <b>Bot Texts &amp; Inline Links Panel</b>\n\n"
         f"Start Text: <i>{utils.esc(utils.clip(st.get('start_text', ''), 70))}</i>\n"
         f"Buy Menu Text: <i>{utils.esc(utils.clip(st.get('buy_text', ''), 70))}</i>\n"
         f"Submit Code Info: <i>{utils.esc(utils.clip(st.get('payment_info_text', ''), 70))}</i>\n"
-        f"Redeem Guide Link: {guide_disp}\n"
-        f"Default Demo Link: {demo_disp}\n"
+        f"🎁 Amazon How-to-Buy Link: {amzn_disp}\n"
+        f"💳 Google Play How-to-Buy Link: {gpay_disp}\n"
+        f"🎬 Per-Year Demo Links: <b>{demo_set}/{len(courses) or 4}</b> MBBS sections set\n"
         f"Support Welcome: <i>{utils.esc(utils.clip(st.get('support_welcome_text', ''), 70))}</i>\n\n"
         "<i>Tap any item below to customize what users see in Telegram.</i>"
     )
@@ -60,8 +63,9 @@ async def _content_panel_view():
          B("✏️ Edit Help Text", callback_data="a:set:help_text")],
         [B("✏️ Edit Buy Header", callback_data="a:set:buy_text"),
          B("✏️ Edit Payment Info", callback_data="a:set:payment_info_text")],
-        [B("🔗 Set 'How to Get Code' Link", callback_data="a:set:redeem_guide_url")],
-        [B("🎬 Set Default Demo Link", callback_data="a:set:demo_url")],
+        [B("🎁 Amazon How-to-Buy Link", callback_data="a:set:amazon_guide_url")],
+        [B("💳 Google Play How-to-Buy Link", callback_data="a:set:gpay_guide_url")],
+        [B("🎬 Set Per-Year Demo Links (1st–4th)", callback_data="p:courses")],
         [B("💬 Edit Support Welcome", callback_data="a:set:support_welcome_text")],
         [B("🔄 Reset Default Texts", callback_data="a:content_reset")],
         [B("⬅️ Admin panel", callback_data="a:home")],

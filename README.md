@@ -2,16 +2,16 @@
 
 Two cleanly separated systems in one bot:
 1. **Worker Restriction Control**: Authorised **workers** log in (Login ID + Secret Key) to temporarily toggle a group's **"Restrict saving content"** ON/OFF (auto-re-enables after 5 minutes, daily OFF unlock limit).
-2. **Paid MBBS Subscription System (Amazon Gift Card & Google Play Recharge Code)**: Users tap **Buy Subscription** → select **MBBS 1st / 2nd / 3rd / 4th Year** (each toggleable ON/OFF by admin) → see **Demo**, **Buy**, and **Choose Payment Method** → select **Amazon Gift Card** or **Google Play Recharge Code** → submit their code (with an admin-configurable **"How to Get a Gift Card / Redeem Code"** inline link button) → Admins verify in the **Admin Review Channel** → Bot sends a **single-user (1-use) join link** (strict member-only isolation; monthly plans auto-remove on expiry while one-time plans stay lifetime).
+2. **Paid MBBS Subscription System (Amazon Gift Card & Google Play Recharge Code)**: Users tap **Buy Subscription** → select **MBBS 1st / 2nd / 3rd / 4th Year** (each toggleable ON/OFF by admin) → see **Demo** (separate URL per year), **Buy**, and **Choose Payment Method** → select **Amazon Gift Card** or **Google Play Recharge Code** → submit their code (with a separate admin-configurable **"How to Buy"** inline link button for each payment method) → Admins verify in the **Admin Review Channel** → Bot sends a **single-user (1-use) join link** (strict member-only isolation; monthly plans auto-remove on expiry while one-time plans stay lifetime).
 3. **Livegram-Style Live Support ("Talk with Admin")**: Users tap **Talk with Admin** (`/support`) to send texts, photos, or files directly to admins; admins simply swipe/reply to any forwarded message (or tap Reply) to answer directly in the user's DM.
 
 ## Features
 - **MBBS Course Flow, Pricing Panel & Subscriptions**:
-  - 4 MBBS Year inline buttons (**MBBS 1st Year** to **MBBS 4th Year**), each individually toggleable ON/OFF, with per-year Demo link and target group mapping in `/admin` → **📚 MBBS Years & Demo**
+  - 4 MBBS Year inline buttons (**MBBS 1st Year** to **MBBS 4th Year**), each individually toggleable ON/OFF, with completely separate per-year Demo links (`/admin` → **📚 MBBS Years & Demo** or `/setdemo 1..4 <url>`) and target group mapping
   - Year view with 3 inline buttons: **🎬 Demo**, **💎 Buy** (Monthly / One-Time), and **💳 Choose Payment Method** (**🎁 Amazon Gift Card** / **💳 Google Play Recharge Code**)
-  - Submit Code screen includes an inline **❓ How to Get a Gift Card / Redeem Code** button whose URL is set by admin in `/admin` → **📝 Texts & Links**
+  - Submit Code screen includes a separate payment-method-specific **❓ How to Buy Amazon Gift Card** or **❓ How to Buy Google Play Recharge Code** inline link button configurable via `/admin` → **📝 Texts & Links** or `/setguide <amazon|gpay> <https://...|clear>`
   - Dedicated **Admin Pricing Panel** (`/admin` → **💰 Set Prices** or `/setprice`) to set and toggle prices for **Monthly** (customizable days, default 30d) and **One-Time** (lifetime, no expiry) subscriptions
-  - Admin-editable **Start Text**, **Help Text**, **Buy Header**, **Payment Instructions**, **Redeem Guide Link**, **Default Demo Link**, and **Support Welcome Text** inside `/admin` → **📝 Texts & Links**
+  - Admin-editable **Start Text**, **Help Text**, **Buy Header**, **Payment Instructions**, **Amazon How-to-Buy Link**, **Google Play How-to-Buy Link**, and **Support Welcome Text** inside `/admin` → **📝 Texts & Links**
   - Dedicated Admin Review Channel (`PAYMENT_CHANNEL_ID` or `/setpaychannel`) with one-tap **✅ Verify & Send Join Link** and **❌ Reject** buttons, issuing true `member_limit=1` invite links (member-only access, never worker controls)
   - Automated expiry analyzer: sends 24h renewal warning DM and automatically kicks expired monthly members; skips one-time lifetime members safely
 - **Livegram-Style Talk with Admin (`/support`)**:

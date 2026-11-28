@@ -128,9 +128,9 @@ def pay_courses_kb(courses: list[dict]):
     return M(rows)
 
 
-def pay_year_actions_kb(course: dict, fallback_demo_url: str = ""):
+def pay_year_actions_kb(course: dict):
     cid = course["course_id"]
-    demo_url = (course.get("demo_url") or fallback_demo_url or "").strip()
+    demo_url = (course.get("demo_url") or "").strip()
     demo_btn = (
         B("🎬 Demo", url=demo_url)
         if _is_valid_url(demo_url)
@@ -176,11 +176,21 @@ def pay_methods_kb(course_id: str, plan_id: str, other_plans: list[dict] | None 
     return M(rows)
 
 
-def pay_submit_code_kb(guide_url: str = ""):
+def _method_guide_url(settings: dict, method: str) -> str:
+    key = "amazon_guide_url" if method == "amazon" else "gpay_guide_url"
+    return (settings.get(key) or "").strip()
+
+
+def pay_submit_code_kb(method: str = "amazon", guide_url: str = ""):
+    label = (
+        "❓ How to Buy Amazon Gift Card"
+        if method == "amazon"
+        else "❓ How to Buy Google Play Recharge Code"
+    )
     guide_btn = (
-        B("❓ How to Get a Gift Card / Redeem Code", url=guide_url.strip())
+        B(label, url=guide_url.strip())
         if _is_valid_url(guide_url)
-        else B("❓ How to Get a Gift Card / Redeem Code", callback_data="pay:guide")
+        else B(label, callback_data=f"pay:guide:{method}")
     )
     return M([
         [guide_btn],
@@ -203,7 +213,9 @@ def approved_card_kb(chat_id: int, user_id: int):
 def pay_admin_kb(auto_remove: bool, pending_count: int, active_subs: int):
     return M([
         [B("💰 Set Prices (Monthly / One-Time)", callback_data="p:pricing")],
-        [B("📚 MBBS Years & Demo", callback_data="p:courses"), B("🔗 Redeem Guide Link", callback_data="a:set:redeem_guide_url")],
+        [B("📚 MBBS Years & Demo", callback_data="p:courses")],
+        [B("🎁 Amazon Guide Link", callback_data="a:set:amazon_guide_url"),
+         B("💳 GPlay Guide Link", callback_data="a:set:gpay_guide_url")],
         [B(f"📥 Pending Requests ({pending_count})", callback_data="p:pending")],
         [B(f"👥 Active Subscribers ({active_subs})", callback_data="p:subs"),
          B("💎 All Plans", callback_data="p:plans")],
@@ -228,19 +240,22 @@ async def _ensure_core_plan(plan_id: str) -> dict:
 async def _courses_admin_view() -> tuple[str, M]:
     courses = await _sorted_courses(enabled_only=False)
     rows = []
-    lines = ["📚 <b>MBBS Years &amp; Demo Buttons</b>\n"]
+    lines = ["📚 <b>MBBS Years &amp; Separate Demo Links</b>\n"]
     for c in courses:
         cid = c["course_id"]
         on = bool(c.get("enabled", True))
         dot = "🟢" if on else "🔴"
-        demo_tag = "Demo set" if _is_valid_url(c.get("demo_url")) else "No demo URL"
-        lines.append(f"• {dot} <b>{utils.esc(c['name'])}</b> — {'Enabled' if on else 'Disabled'} ({demo_tag})")
+        durl = (c.get("demo_url") or "").strip()
+        demo_disp = f"<code>{utils.esc(utils.clip(durl, 38))}</code>" if _is_valid_url(durl) else "<i>Not set</i>"
+        lines.append(f"• {dot} <b>{utils.esc(c['name'])}</b> — {'Enabled' if on else 'Disabled'}\n  🎬 Demo: {demo_disp}")
         rows.append([
             B(f"{dot} {c['name']}", callback_data=f"p:course:{cid}"),
-            B("Disable" if on else "Enable", callback_data=f"p:ctoggle:{cid}"),
+            B("🎬 Demo Link", callback_data=f"p:cdemo:{cid}"),
+            B("OFF" if on else "ON", callback_data=f"p:ctoggle:{cid}"),
         ])
-    lines.append("\n<i>Tap a year to edit its Demo link, bind a target group, or rename it. Tap Enable/Disable to show or hide it in Buy Subscription.</i>")
-    rows.append([B("🎬 Set Default Demo Link", callback_data="a:set:demo_url")])
+    lines.append(
+        "\n<i>Each MBBS section has its own separate Demo link. Tap 🎬 Demo Link next to any year (or use <code>/setdemo 1 https://...</code>) to set it individually.</i>"
+    )
     rows.append([B("⬅️ Payments", callback_data="p:home"), B("⬅️ Admin panel", callback_data="a:home")])
     return "\n".join(lines), M(rows)
 
@@ -250,20 +265,20 @@ async def _course_detail_view(course_id: str) -> tuple[str, M] | tuple[None, Non
     if not c:
         return None, None
     on = bool(c.get("enabled", True))
-    demo_url = c.get("demo_url") or ""
-    demo_disp = f"<code>{utils.esc(demo_url)}</code>" if demo_url else "<i>Uses global Default Demo Link</i>"
+    demo_url = (c.get("demo_url") or "").strip()
+    demo_disp = f"<code>{utils.esc(demo_url)}</code>" if _is_valid_url(demo_url) else "<i>Not set for this section</i>"
     gid = int(c.get("chat_id") or 0)
     g = await db.groups.find_one({"chat_id": gid, "active": True}) if gid else None
     grp_disp = f"<b>{utils.esc(g.get('title') or gid)}</b> (<code>{gid}</code>)" if g else "<i>Auto (first registered group)</i>"
     text = (
         f"📚 <b>{utils.esc(c['name'])}</b>\n\n"
         f"Button Status: <b>{'🟢 Enabled' if on else '🔴 Disabled'}</b>\n"
-        f"Demo Link: {demo_disp}\n"
+        f"Section Demo Link: {demo_disp}\n"
         f"Target Group: {grp_disp}"
     )
     markup = M([
         [B("🔴 Disable Button" if on else "🟢 Enable Button", callback_data=f"p:ctoggle:{course_id}")],
-        [B("🎬 Set Demo Link", callback_data=f"p:cdemo:{course_id}"),
+        [B("🎬 Set Section Demo Link", callback_data=f"p:cdemo:{course_id}"),
          B("👥 Bind Group", callback_data=f"p:cgrp:{course_id}")],
         [B("✏️ Rename Button", callback_data=f"p:cname:{course_id}")],
         [B("⬅️ All MBBS Years", callback_data="p:courses")],
@@ -621,10 +636,11 @@ async def user_step(client: Client, m: Message, st: dict) -> bool:
         pass
 
     sett = await db.get_settings()
+    method_cur = st.get("method", "amazon")
     if len(norm) < 6 or len(raw_code) > 64:
         await m.reply(
             "❌ That doesn't look like a valid redeem code. Send the full Amazon Gift Card or Google Play Recharge Code, or tap Cancel.",
-            reply_markup=pay_submit_code_kb(sett.get("redeem_guide_url", "")),
+            reply_markup=pay_submit_code_kb(method_cur, _method_guide_url(sett, method_cur)),
         )
         return True
 
@@ -951,6 +967,38 @@ def register(bot: Client):
         t, k = await _pricing_panel_view()
         await m.reply(t, reply_markup=k)
 
+    @bot.on_message(filters.private & filters.command("setdemo"))
+    async def set_demo_cmd(_, m: Message):
+        uid = m.from_user.id
+        if not await utils.is_admin(uid):
+            return await m.reply("⛔ Admins only.")
+        STATE.pop(uid, None)
+        if len(m.command) < 3:
+            t, k = await _courses_admin_view()
+            return await m.reply(
+                "Usage: <code>/setdemo &lt;1|2|3|4&gt; &lt;https://...|clear&gt;</code>\n"
+                "Example: <code>/setdemo 1 https://t.me/mbbs_1st_demo</code>\n\n" + t,
+                reply_markup=k,
+            )
+        target = m.command[1].lower().replace("mbbs", "")
+        if target not in ("1", "2", "3", "4"):
+            return await m.reply("❌ Choose year <code>1</code>, <code>2</code>, <code>3</code>, or <code>4</code>.")
+        cid = f"mbbs{target}"
+        raw = m.command[2].strip()
+        if raw.lower() in ("clear", "none", "off", "-"):
+            val = ""
+        elif _is_valid_url(raw):
+            val = raw
+        else:
+            return await m.reply("❌ Send a valid URL starting with <code>https://</code> (or <code>clear</code>).")
+        await db.courses.update_one({"course_id": cid}, {"$set": {"demo_url": val}})
+        await db.log("course_demo", uid, extra=f"{cid}={val or 'cleared'}")
+        t, k = await _courses_admin_view()
+        await m.reply(
+            f"✅ <b>MBBS {target}{'st' if target == '1' else 'nd' if target == '2' else 'rd' if target == '3' else 'th'} Year</b> demo link updated.\n\n" + t,
+            reply_markup=k,
+        )
+
     @bot.on_message(filters.command("setpaychannel"))
     async def set_pay_channel(_, m: Message):
         uid = m.from_user.id if m.from_user else 0
@@ -963,6 +1011,37 @@ def register(bot: Client):
         await db.set_setting("payment_channel_id", ch_id)
         await db.log("setting", uid or ch_id, extra={"payment_channel_id": ch_id})
         await m.reply(f"✅ Payment verification requests will now be sent to <code>{ch_id}</code>.")
+
+    @bot.on_message(filters.private & filters.command("setguide"))
+    async def set_guide_cmd(_, m: Message):
+        uid = m.from_user.id
+        if not await utils.is_admin(uid):
+            return await m.reply("⛔ Admins only.")
+        STATE.pop(uid, None)
+        if len(m.command) < 3:
+            return await m.reply(
+                "Usage: <code>/setguide &lt;amazon|gpay&gt; &lt;https://...|clear&gt;</code>\n"
+                "Examples:\n"
+                "• <code>/setguide amazon https://example.com/how-to-buy-amazon</code>\n"
+                "• <code>/setguide gpay https://example.com/how-to-buy-gplay</code>"
+            )
+        target = m.command[1].lower()
+        if target in ("amazon", "amzn"):
+            key, label = "amazon_guide_url", "Amazon Gift Card"
+        elif target in ("gpay", "google", "googleplay", "play"):
+            key, label = "gpay_guide_url", "Google Play Recharge Code"
+        else:
+            return await m.reply("❌ Choose <code>amazon</code> or <code>gpay</code>.")
+        raw = m.command[2].strip()
+        if raw.lower() in ("clear", "none", "off", "-"):
+            val = ""
+        elif _is_valid_url(raw):
+            val = raw
+        else:
+            return await m.reply("❌ Send a valid URL starting with <code>https://</code> (or <code>clear</code>).")
+        await db.set_setting(key, val)
+        await db.log("setting", uid, extra={key: val or "cleared"})
+        await m.reply(f"✅ <b>{label}</b> 'How to Buy' link updated to: <code>{utils.esc(val) or '(cleared)'}</code>")
 
     # ---------- user payment callbacks (pay:*) ----------
     @bot.on_callback_query(filters.regex(r"^pay:"))
@@ -985,12 +1064,13 @@ def register(bot: Client):
             t, k = await _my_sub_text(uid)
             return await utils.safe_edit(q.message, t, reply_markup=k)
 
-        if data == "guide":
-            return await utils.safe_answer(
-                q,
-                "Buy an Amazon Gift Card or Google Play Recharge Code from Amazon, Paytm, PhonePe, or Google Pay, then paste the redeem code in this chat.",
-                show_alert=True,
-            )
+        if data == "guide" or data.startswith("guide:"):
+            meth = data.split(":", 1)[1] if ":" in data else "amazon"
+            if meth == "amazon":
+                tip = "Buy an Amazon Pay E-Gift Card from Amazon, Paytm, or PhonePe, then paste the 14-character claim code here."
+            else:
+                tip = "Buy a Google Play Recharge Code from Google Pay, Paytm, PhonePe, or Amazon, then paste the 16-character redeem code here."
+            return await utils.safe_answer(q, tip, show_alert=True)
 
         if data == "start":
             STATE.pop(uid, None)
@@ -1011,7 +1091,6 @@ def register(bot: Client):
             if not c or not c.get("enabled", True):
                 return await utils.safe_answer(q, "This MBBS year is currently disabled by admin.", show_alert=True)
             plans = await _sorted_active_plans()
-            st = await db.get_settings()
             price_lines = "\n".join(
                 f"• <b>{utils.esc(p['name'])}</b> ({_short_dur(p['days'])}): <b>{utils.esc(p['price'])}</b>"
                 for p in plans
@@ -1022,7 +1101,7 @@ def register(bot: Client):
                 f"📘 <b>{utils.esc(c['name'])}</b>\n\n"
                 f"{price_lines}\n\n"
                 "Choose an option below (regular member access only):",
-                reply_markup=pay_year_actions_kb(c, st.get("demo_url", "")),
+                reply_markup=pay_year_actions_kb(c),
             )
 
         if data.startswith("demo:"):
@@ -1104,7 +1183,7 @@ def register(bot: Client):
                 f"Course: <b>{utils.esc(c['name'])}</b>\n"
                 f"Plan: <b>{utils.esc(p['name'])}</b> ({_dur_label(p['days'])} — <b>{utils.esc(p['price'])}</b>)\n\n"
                 f"{info_text}",
-                reply_markup=pay_submit_code_kb(st.get("redeem_guide_url", "")),
+                reply_markup=pay_submit_code_kb(method, _method_guide_url(st, method)),
             )
 
     # ---------- admin review channel approve/reject/revoke (payadm:*) ----------
@@ -1236,9 +1315,9 @@ def register(bot: Client):
             await utils.safe_answer(q)
             return await utils.safe_edit(
                 q.message,
-                f"🎬 <b>Set Demo Link — {utils.esc(c['name'])}</b>\n\n"
+                f"🎬 <b>Set Separate Demo Link — {utils.esc(c['name'])}</b>\n\n"
                 f"Current: <code>{utils.esc(c.get('demo_url') or '(not set)')}</code>\n\n"
-                "Send the Demo URL (starting with <code>https://</code>), or send <code>clear</code> to use the default link.",
+                f"Send the dedicated Demo URL for <b>{utils.esc(c['name'])}</b> (starting with <code>https://</code>), or send <code>clear</code> to remove it.",
                 reply_markup=kb.cancel_kb(f"p:course:{cid}"),
             )
 
