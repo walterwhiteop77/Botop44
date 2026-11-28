@@ -1,11 +1,16 @@
-"""Payment & Monthly Subscription system (Google Pay recharge code + Amazon Gift Card).
+"""Payment & MBBS Subscription system (Amazon Gift Card + Google Play Recharge Code).
 
-Users submit a recharge/gift card code -> Bot posts verification card to the Admin Review Channel ->
-Admin verifies code -> Bot issues a single-user (member_limit=1) join link & tracks expiry ->
-Background expiry analyzer reminds users 24h before expiry and auto-removes expired members.
-
-Strict role isolation: Paid subscribers ONLY become regular group members; they never receive
-worker credentials, worker panel access, or admin rights.
+User flow:
+1. Buy Subscription (/buy) -> 4 MBBS Year inline buttons (MBBS 1st Year .. 4th Year), each toggleable ON/OFF by admin
+2. Select MBBS Year -> 3 inline buttons:
+   - Demo (admin-configurable Demo URL or preview)
+   - Buy (choose Monthly / One-Time plan with admin-set prices)
+   - Choose Payment Method (Amazon Gift Card or Google Play Recharge Code)
+3. Submit Code page -> includes admin-configurable 'How to Get a Gift Card / Redeem Code' inline link button
+4. Bot posts verification card to Admin Review Channel -> Admin taps Verify ->
+   Bot creates single-user (member_limit=1) join link & tracks Monthly expiry vs One-Time lifetime.
+5. Background expiry analyzer reminds monthly members 24h before expiry and auto-removes expired members
+   (skipping One-Time lifetime members). Paid members get regular member access only (no worker controls).
 """
 import logging
 import re
@@ -20,16 +25,21 @@ from .handlers_private import STATE
 log = logging.getLogger("payments")
 
 METHODS = {
-    "gpay": "Google Pay Recharge Code",
     "amazon": "Amazon Gift Card",
+    "gpay": "Google Play Recharge Code",
 }
 
-
 CORE_PLANS = ("monthly", "onetime")
+YEAR_ICONS = {"mbbs1": "📘", "mbbs2": "📗", "mbbs3": "📙", "mbbs4": "📕"}
 
 
 def _norm_code(raw: str) -> str:
     return re.sub(r"[^A-Za-z0-9]", "", (raw or "").upper())
+
+
+def _is_valid_url(url: str | None) -> bool:
+    u = (url or "").strip()
+    return u.startswith(("http://", "https://")) and " " not in u
 
 
 def _is_onetime(doc: dict | None) -> bool:
@@ -76,6 +86,7 @@ def fmt_remaining(expires_at, is_lifetime: bool = False) -> str:
 
 async def _sorted_active_plans() -> list[dict]:
     plans = [p async for p in db.plans.find({"active": True})]
+
     def _sort_key(p: dict):
         pid = p.get("plan_id", "")
         if pid == "monthly":
@@ -84,21 +95,56 @@ async def _sorted_active_plans() -> list[dict]:
             return (1, 0)
         d = int(p.get("days") or 0)
         return (2 if d > 0 else 3, d)
+
     plans.sort(key=_sort_key)
     return plans
 
 
+async def _sorted_courses(enabled_only: bool = False) -> list[dict]:
+    q = {"enabled": True} if enabled_only else {}
+    items = [c async for c in db.courses.find(q)]
+    items.sort(key=lambda c: int(c.get("order") or 99))
+    return items
+
+
+async def _resolve_course_group(course: dict) -> dict | None:
+    """Resolve target group bound to this MBBS year, falling back to first active registered group."""
+    cid = int(course.get("chat_id") or 0)
+    if cid:
+        g = await db.groups.find_one({"chat_id": cid, "active": True})
+        if g:
+            return g
+    return await db.groups.find_one({"active": True})
+
+
 # ---------- inline keyboards ----------
-def pay_groups_kb(groups):
-    rows = [
-        [B(f"👥 {utils.clip(g.get('title') or g['chat_id'], 30)}", callback_data=f"pay:grp:{g['chat_id']}")]
-        for g in groups
-    ]
-    rows.append([B("⬅️ Back", callback_data="pay:cancel")])
+def pay_courses_kb(courses: list[dict]):
+    rows = []
+    for c in courses:
+        cid = c["course_id"]
+        icon = YEAR_ICONS.get(cid, "📘")
+        rows.append([B(f"{icon} {utils.clip(c['name'], 30)}", callback_data=f"pay:yr:{cid}")])
+    rows.append([B("💬 Talk with Admin", callback_data="sup:start"), B("⬅️ Back", callback_data="pay:cancel")])
     return M(rows)
 
 
-def pay_plans_kb(chat_id: int, plans):
+def pay_year_actions_kb(course: dict, fallback_demo_url: str = ""):
+    cid = course["course_id"]
+    demo_url = (course.get("demo_url") or fallback_demo_url or "").strip()
+    demo_btn = (
+        B("🎬 Demo", url=demo_url)
+        if _is_valid_url(demo_url)
+        else B("🎬 Demo", callback_data=f"pay:demo:{cid}")
+    )
+    return M([
+        [demo_btn],
+        [B("💎 Buy", callback_data=f"pay:buy:{cid}")],
+        [B("💳 Choose Payment Method", callback_data=f"pay:methods:{cid}")],
+        [B("⬅️ Back to MBBS Years", callback_data="pay:start")],
+    ])
+
+
+def pay_plans_kb(course_id: str, plans: list[dict]):
     rows = []
     for p in plans:
         icon = "👑" if _is_onetime(p) else "💎"
@@ -106,18 +152,40 @@ def pay_plans_kb(chat_id: int, plans):
         rows.append([
             B(
                 f"{icon} {utils.clip(p['name'], 22)} ({dur}) — {p['price']}",
-                callback_data=f"pay:plan:{chat_id}:{p['plan_id']}",
+                callback_data=f"pay:plan:{course_id}:{p['plan_id']}",
             )
         ])
-    rows.append([B("⬅️ Back", callback_data="pay:start")])
+    rows.append([B("⬅️ Back", callback_data=f"pay:yr:{course_id}")])
     return M(rows)
 
 
-def pay_methods_kb(chat_id: int, plan_id: str):
+def pay_methods_kb(course_id: str, plan_id: str, other_plans: list[dict] | None = None):
+    rows = [
+        [B("🎁 Amazon Gift Card", callback_data=f"pay:meth:{course_id}:{plan_id}:amazon")],
+        [B("💳 Google Play Recharge Code", callback_data=f"pay:meth:{course_id}:{plan_id}:gpay")],
+    ]
+    if other_plans:
+        for alt in other_plans:
+            rows.append([
+                B(
+                    f"🔄 Switch to {utils.clip(alt['name'], 20)} ({alt['price']})",
+                    callback_data=f"pay:plan:{course_id}:{alt['plan_id']}",
+                )
+            ])
+    rows.append([B("⬅️ Back", callback_data=f"pay:yr:{course_id}")])
+    return M(rows)
+
+
+def pay_submit_code_kb(guide_url: str = ""):
+    guide_btn = (
+        B("❓ How to Get a Gift Card / Redeem Code", url=guide_url.strip())
+        if _is_valid_url(guide_url)
+        else B("❓ How to Get a Gift Card / Redeem Code", callback_data="pay:guide")
+    )
     return M([
-        [B("💳 Google Pay Recharge Code", callback_data=f"pay:meth:{chat_id}:{plan_id}:gpay")],
-        [B("🎁 Amazon Gift Card", callback_data=f"pay:meth:{chat_id}:{plan_id}:amazon")],
-        [B("⬅️ Change plan", callback_data=f"pay:grp:{chat_id}")],
+        [guide_btn],
+        [B("💬 Talk with Admin", callback_data="sup:start")],
+        [B("❎ Cancel", callback_data="pay:cancel")],
     ])
 
 
@@ -135,6 +203,7 @@ def approved_card_kb(chat_id: int, user_id: int):
 def pay_admin_kb(auto_remove: bool, pending_count: int, active_subs: int):
     return M([
         [B("💰 Set Prices (Monthly / One-Time)", callback_data="p:pricing")],
+        [B("📚 MBBS Years & Demo", callback_data="p:courses"), B("🔗 Redeem Guide Link", callback_data="a:set:redeem_guide_url")],
         [B(f"📥 Pending Requests ({pending_count})", callback_data="p:pending")],
         [B(f"👥 Active Subscribers ({active_subs})", callback_data="p:subs"),
          B("💎 All Plans", callback_data="p:plans")],
@@ -154,6 +223,52 @@ async def _ensure_core_plan(plan_id: str) -> dict:
             await db.plans.update_one({"plan_id": plan_id}, {"$setOnInsert": dict(default_plan)}, upsert=True)
             return await db.plans.find_one({"plan_id": plan_id}) or dict(default_plan)
     return {"plan_id": plan_id, "name": plan_id.title(), "days": 30, "price": "₹299", "active": True}
+
+
+async def _courses_admin_view() -> tuple[str, M]:
+    courses = await _sorted_courses(enabled_only=False)
+    rows = []
+    lines = ["📚 <b>MBBS Years &amp; Demo Buttons</b>\n"]
+    for c in courses:
+        cid = c["course_id"]
+        on = bool(c.get("enabled", True))
+        dot = "🟢" if on else "🔴"
+        demo_tag = "Demo set" if _is_valid_url(c.get("demo_url")) else "No demo URL"
+        lines.append(f"• {dot} <b>{utils.esc(c['name'])}</b> — {'Enabled' if on else 'Disabled'} ({demo_tag})")
+        rows.append([
+            B(f"{dot} {c['name']}", callback_data=f"p:course:{cid}"),
+            B("Disable" if on else "Enable", callback_data=f"p:ctoggle:{cid}"),
+        ])
+    lines.append("\n<i>Tap a year to edit its Demo link, bind a target group, or rename it. Tap Enable/Disable to show or hide it in Buy Subscription.</i>")
+    rows.append([B("🎬 Set Default Demo Link", callback_data="a:set:demo_url")])
+    rows.append([B("⬅️ Payments", callback_data="p:home"), B("⬅️ Admin panel", callback_data="a:home")])
+    return "\n".join(lines), M(rows)
+
+
+async def _course_detail_view(course_id: str) -> tuple[str, M] | tuple[None, None]:
+    c = await db.courses.find_one({"course_id": course_id})
+    if not c:
+        return None, None
+    on = bool(c.get("enabled", True))
+    demo_url = c.get("demo_url") or ""
+    demo_disp = f"<code>{utils.esc(demo_url)}</code>" if demo_url else "<i>Uses global Default Demo Link</i>"
+    gid = int(c.get("chat_id") or 0)
+    g = await db.groups.find_one({"chat_id": gid, "active": True}) if gid else None
+    grp_disp = f"<b>{utils.esc(g.get('title') or gid)}</b> (<code>{gid}</code>)" if g else "<i>Auto (first registered group)</i>"
+    text = (
+        f"📚 <b>{utils.esc(c['name'])}</b>\n\n"
+        f"Button Status: <b>{'🟢 Enabled' if on else '🔴 Disabled'}</b>\n"
+        f"Demo Link: {demo_disp}\n"
+        f"Target Group: {grp_disp}"
+    )
+    markup = M([
+        [B("🔴 Disable Button" if on else "🟢 Enable Button", callback_data=f"p:ctoggle:{course_id}")],
+        [B("🎬 Set Demo Link", callback_data=f"p:cdemo:{course_id}"),
+         B("👥 Bind Group", callback_data=f"p:cgrp:{course_id}")],
+        [B("✏️ Rename Button", callback_data=f"p:cname:{course_id}")],
+        [B("⬅️ All MBBS Years", callback_data="p:courses")],
+    ])
+    return text, markup
 
 
 async def _pricing_panel_view() -> tuple[str, M]:
@@ -198,17 +313,20 @@ async def _pay_admin_text() -> tuple[str, M]:
     auto_rem = bool(st.get("auto_remove_expired", True))
     pending = await db.payment_requests.count_documents({"status": "pending"})
     active_subs = await db.subscriptions.count_documents({"status": "active"})
-    plan_count = await db.plans.count_documents({"active": True})
+    enabled_courses = await db.courses.count_documents({"enabled": True})
     m_plan = await _ensure_core_plan("monthly")
     o_plan = await _ensure_core_plan("onetime")
     ch_str = f"<code>{ch}</code>" if ch else "<i>Not set (falls back to owner DMs)</i>"
+    guide_url = st.get("redeem_guide_url") or ""
+    guide_str = f"<code>{utils.esc(guide_url)}</code>" if guide_url else "<i>Not set</i>"
     text = (
         "💳 <b>Payments &amp; Subscriptions</b>\n\n"
         f"Monthly Price: <b>{utils.esc(m_plan.get('price', '₹299'))}</b> ({int(m_plan.get('days') or 30)}d)\n"
         f"One-Time Price: <b>{utils.esc(o_plan.get('price', '₹999'))}</b> (Lifetime)\n"
+        f"Enabled MBBS Years: <b>{enabled_courses}/4</b>\n"
+        f"Redeem Guide Link: {guide_str}\n"
         f"Review Channel: {ch_str}\n"
-        f"Pending Requests: <b>{pending}</b>\n"
-        f"Active Members: <b>{active_subs}</b> • Active Plans: <b>{plan_count}</b>\n"
+        f"Pending Requests: <b>{pending}</b> • Active Members: <b>{active_subs}</b>\n"
         f"Auto-Remove Expired Monthly: <b>{'ON' if auto_rem else 'OFF'}</b>\n\n"
         "<i>Paid users receive a single-use join link as regular members only (no worker access).</i>"
     )
@@ -225,28 +343,29 @@ async def _my_sub_text(user_id: int) -> tuple[str, M]:
         for s in subs:
             g = await db.groups.find_one({"chat_id": s["chat_id"]})
             title = utils.esc((g or {}).get("title") or s.get("chat_title") or s["chat_id"])
+            course_str = f" ({utils.esc(s['course_name'])})" if s.get("course_name") else ""
             is_life = bool(s.get("is_lifetime") or s.get("expires_at") is None)
             exp = db.ensure_utc(s.get("expires_at"))
             exp_str = exp.strftime("%Y-%m-%d %H:%M UTC") if exp else "Never"
             if s.get("status") == "active" and is_life:
                 lines.append(
-                    f"• <b>{title}</b> — 🟢 Active (One-Time Lifetime)\n"
+                    f"• <b>{title}</b>{course_str} — 🟢 Active (One-Time Lifetime)\n"
                     f"  Plan: {utils.esc(s.get('plan_name', 'One-Time Subscription'))} | Expires: <b>Never</b>"
                 )
             elif s.get("status") == "active" and exp and exp > db.now():
                 lines.append(
-                    f"• <b>{title}</b> — 🟢 Active\n"
+                    f"• <b>{title}</b>{course_str} — 🟢 Active\n"
                     f"  Plan: {utils.esc(s.get('plan_name', 'Member'))} | Left: <b>{fmt_remaining(exp)}</b>\n"
                     f"  Expires: <code>{exp_str}</code>"
                 )
             else:
-                lines.append(f"• <b>{title}</b> — 🔴 {utils.esc(str(s.get('status', 'expired')).title())} (<code>{exp_str}</code>)")
+                lines.append(f"• <b>{title}</b>{course_str} — 🔴 {utils.esc(str(s.get('status', 'expired')).title())} (<code>{exp_str}</code>)")
     if pending:
         lines.append(f"\n⏳ You have <b>{pending}</b> payment request(s) waiting for admin verification.")
     lines.append("\n<i>Note: Membership grants regular group access only (not worker controls).</i>")
     markup = M([
-        [B("💎 Buy / Renew Membership", callback_data="pay:start")],
-        [B("⬅️ Back", callback_data="pay:cancel")],
+        [B("💎 Buy / Renew Subscription", callback_data="pay:start")],
+        [B("💬 Talk with Admin", callback_data="sup:start"), B("⬅️ Back", callback_data="pay:cancel")],
     ])
     return "\n".join(lines), markup
 
@@ -256,10 +375,12 @@ def _format_review_card(req: dict, status_banner: str | None = None) -> str:
     uname = f"@{utils.esc(req['username'])}" if req.get("username") else "no username"
     header = status_banner or "💳 <b>New Membership Payment Request</b>"
     dur = _dur_label(req.get("days", 0))
+    course_line = f"Course: <b>{utils.esc(req['course_name'])}</b>\n" if req.get("course_name") else ""
     return (
         f"{header}\n\n"
         f"Request ID: <code>{utils.esc(req['req_id'])}</code>\n"
         f"User: {utils.esc(req.get('full_name') or req['user_id'])} ({uname}) [<code>{req['user_id']}</code>]\n"
+        f"{course_line}"
         f"Group: <b>{utils.esc(req.get('chat_title') or req['chat_id'])}</b> (<code>{req['chat_id']}</code>)\n"
         f"Plan: <b>{utils.esc(req['plan_name'])}</b> ({dur} — {utils.esc(req['price'])})\n"
         f"Method: <b>{utils.esc(method_label)}</b>\n"
@@ -280,7 +401,6 @@ async def _notify_reviewers(bot: Client, req: dict) -> tuple[int | None, int | N
             return ch_id, sent.id
         except Exception as e:
             log.warning("Failed posting payment request to review channel %s: %s", ch_id, e)
-    # Fallback: notify owners in DM so no payment request is ever dropped
     for oid in config.OWNER_IDS:
         try:
             await bot.send_message(oid, card_text, reply_markup=markup)
@@ -312,13 +432,11 @@ async def _grant_membership_and_send_link(bot: Client, req: dict, admin_uid: int
         new_exp = base_time + timedelta(days=days)
         exp_str = new_exp.strftime("%Y-%m-%d %H:%M UTC")
 
-    # Unban first in case user was previously kicked on an expired subscription
     try:
         await bot.unban_chat_member(chat_id, user_id)
     except Exception:
         pass
 
-    # Create a single-user (member_limit=1) invite link valid for 24h
     invite_url = None
     try:
         inv = await bot.create_chat_invite_link(
@@ -337,6 +455,7 @@ async def _grant_membership_and_send_link(bot: Client, req: dict, admin_uid: int
         {
             "$set": {
                 "chat_title": req.get("chat_title"),
+                "course_name": req.get("course_name", ""),
                 "full_name": req.get("full_name"),
                 "username": req.get("username"),
                 "plan_name": req.get("plan_name"),
@@ -361,8 +480,10 @@ async def _grant_membership_and_send_link(bot: Client, req: dict, admin_uid: int
         if is_lifetime
         else "You are added as a regular member and will be removed automatically when your subscription ends."
     )
+    course_line = f"Course: <b>{utils.esc(req['course_name'])}</b>\n" if req.get("course_name") else ""
     dm_text = (
         "🎉 <b>Payment Verified — Membership Active!</b>\n\n"
+        f"{course_line}"
         f"Group: <b>{utils.esc(req.get('chat_title') or chat_id)}</b>\n"
         f"Plan: <b>{utils.esc(req['plan_name'])}</b> ({_dur_label(days)})\n"
         f"Expires: <code>{exp_str}</code>\n\n"
@@ -404,11 +525,10 @@ async def _remove_member_from_group(bot: Client, chat_id: int, user_id: int) -> 
 
 # ---------- background expiry analyzer ----------
 async def check_expired_subscriptions(bot: Client):
-    """Analyze active subscriptions: send 24h renewal warnings and remove expired members."""
+    """Analyze active subscriptions: send 24h renewal warnings and remove expired monthly members."""
     st = await db.get_settings()
     now = db.now()
 
-    # 1. 24-hour renewal reminder (monthly / timed subscriptions only; skips One-Time lifetime)
     remind_hours = int(st.get("remind_before_hours", 24) or 0)
     if remind_hours > 0:
         cutoff = now + timedelta(hours=remind_hours)
@@ -426,7 +546,7 @@ async def check_expired_subscriptions(bot: Client):
                     f"⏰ <b>Subscription Expiring Soon</b>\n\n"
                     f"Your membership in <b>{title}</b> expires in <b>{fmt_remaining(sub['expires_at'])}</b>.\n"
                     "Renew now to avoid being removed automatically.",
-                    reply_markup=M([[B("🔄 Renew Membership", callback_data="pay:start")]]),
+                    reply_markup=M([[B("🔄 Renew Subscription", callback_data="pay:start")]]),
                 )
             except Exception:
                 pass
@@ -434,7 +554,6 @@ async def check_expired_subscriptions(bot: Client):
     if not st.get("auto_remove_expired", True):
         return
 
-    # 2. Expired monthly subscriptions -> auto-remove member (never removes One-Time lifetime members)
     query = {
         "status": "active",
         "is_lifetime": {"$ne": True},
@@ -463,7 +582,7 @@ async def check_expired_subscriptions(bot: Client):
                         f"⌛ <b>Subscription Ended</b>\n\n"
                         f"Your membership in <b>{title}</b> has expired and you have been removed from the group.\n"
                         "Tap below anytime to purchase a new plan and rejoin.",
-                        reply_markup=M([[B("💎 Renew Membership", callback_data="pay:start")]]),
+                        reply_markup=M([[B("💎 Renew Subscription", callback_data="pay:start")]]),
                     )
                 except Exception:
                     pass
@@ -501,19 +620,19 @@ async def user_step(client: Client, m: Message, st: dict) -> bool:
     except Exception:
         pass
 
+    sett = await db.get_settings()
     if len(norm) < 6 or len(raw_code) > 64:
         await m.reply(
-            "❌ That doesn't look like a valid redeem code. Send the full Google Pay recharge code or Amazon gift card code, or tap Cancel.",
-            reply_markup=kb.cancel_kb("pay:cancel"),
+            "❌ That doesn't look like a valid redeem code. Send the full Amazon Gift Card or Google Play Recharge Code, or tap Cancel.",
+            reply_markup=pay_submit_code_kb(sett.get("redeem_guide_url", "")),
         )
         return True
 
-    # Prevent duplicate submission of an already pending or approved code
     dup = await db.payment_requests.find_one({"code_norm": norm, "status": {"$in": ["pending", "approved"]}})
     if dup:
         STATE.pop(uid, None)
         await m.reply(
-            "⚠️ This code has already been submitted. If you believe this is a mistake, contact an admin.",
+            "⚠️ This code has already been submitted. If you believe this is a mistake, tap Talk with Admin.",
             reply_markup=kb.verify_kb(),
         )
         return True
@@ -521,6 +640,8 @@ async def user_step(client: Client, m: Message, st: dict) -> bool:
     cid = int(st["chat_id"])
     plan_id = st["plan_id"]
     method = st["method"]
+    course_id = st.get("course_id", "")
+    course_name = st.get("course_name", "")
     g = await db.groups.find_one({"chat_id": cid, "active": True})
     p = await db.plans.find_one({"plan_id": plan_id, "active": True})
     STATE.pop(uid, None)
@@ -535,6 +656,8 @@ async def user_step(client: Client, m: Message, st: dict) -> bool:
         "user_id": uid,
         "username": m.from_user.username or "",
         "full_name": full_name,
+        "course_id": course_id,
+        "course_name": course_name,
         "chat_id": cid,
         "chat_title": g.get("title") or str(cid),
         "plan_id": p["plan_id"],
@@ -551,25 +674,30 @@ async def user_step(client: Client, m: Message, st: dict) -> bool:
     req["channel_chat_id"] = ch_id
     req["channel_msg_id"] = ch_msg_id
     await db.payment_requests.insert_one(req)
-    await db.log("pay_submitted", uid, extra=f"{req_id} {method} {p['plan_id']}", chat_id=cid)
+    await db.log("pay_submitted", uid, extra=f"{req_id} {course_id} {method} {p['plan_id']}", chat_id=cid)
 
+    course_line = f"Course: <b>{utils.esc(course_name)}</b>\n" if course_name else ""
     await m.reply(
         "✅ <b>Payment Request Submitted!</b>\n\n"
         f"Request ID: <code>{req_id}</code>\n"
+        f"{course_line}"
         f"Group: <b>{utils.esc(req['chat_title'])}</b>\n"
         f"Plan: <b>{utils.esc(p['name'])}</b> ({_dur_label(p['days'])} — {utils.esc(p['price'])})\n"
         f"Method: <b>{utils.esc(METHODS.get(method, method))}</b>\n\n"
         "Your code has been forwarded to the admin verification channel. "
         "As soon as an admin confirms it, I will DM your <b>single-use join link</b> here.",
-        reply_markup=M([[B("📋 My Subscription", callback_data="pay:my")]]),
+        reply_markup=M([
+            [B("📋 My Subscription", callback_data="pay:my"), B("💬 Talk with Admin", callback_data="sup:start")],
+        ]),
     )
     return True
 
 
 async def admin_step(client: Client, m: Message, st: dict) -> bool:
-    """Handle admin payment configuration steps (p_channel, p_price:*, p_days:*, p_addplan)."""
+    """Handle admin payment & MBBS course configuration steps."""
     uid = m.from_user.id
     step = st.get("step", "")
+
     if step == "p_channel":
         raw = m.text.strip()
         if not raw.lstrip("-").isdigit():
@@ -584,6 +712,42 @@ async def admin_step(client: Client, m: Message, st: dict) -> bool:
         await db.log("setting", uid, extra={"payment_channel_id": ch_id})
         t, k = await _pay_admin_text()
         await m.reply(f"✅ Payment review channel set to <code>{ch_id}</code>.\n\n" + t, reply_markup=k)
+        return True
+
+    if step.startswith("p_cdemo:"):
+        cid = step.split(":", 1)[1]
+        raw = m.text.strip()
+        if raw.lower() in ("clear", "none", "off", "-"):
+            val = ""
+        elif _is_valid_url(raw):
+            val = raw
+        else:
+            await m.reply(
+                "❌ Send a valid URL starting with <code>https://</code> (or send <code>clear</code> to remove it).",
+                reply_markup=kb.cancel_kb(f"p:course:{cid}"),
+            )
+            return True
+        STATE.pop(uid, None)
+        await db.courses.update_one({"course_id": cid}, {"$set": {"demo_url": val}})
+        await db.log("course_demo", uid, extra=f"{cid}={val or 'cleared'}")
+        t, k = await _course_detail_view(cid)
+        await m.reply(f"✅ Demo link updated.\n\n" + (t or ""), reply_markup=k or kb.back_admin())
+        return True
+
+    if step.startswith("p_cname:"):
+        cid = step.split(":", 1)[1]
+        name = " ".join(m.text.strip().split())
+        if not name or len(name) > 36:
+            await m.reply(
+                "❌ Enter a button label between 1 and 36 characters.",
+                reply_markup=kb.cancel_kb(f"p:course:{cid}"),
+            )
+            return True
+        STATE.pop(uid, None)
+        await db.courses.update_one({"course_id": cid}, {"$set": {"name": name}})
+        await db.log("course_rename", uid, extra=f"{cid}={name}")
+        t, k = await _course_detail_view(cid)
+        await m.reply(f"✅ Renamed to <b>{utils.esc(name)}</b>.\n\n" + (t or ""), reply_markup=k or kb.back_admin())
         return True
 
     if step.startswith("p_price:"):
@@ -696,7 +860,7 @@ async def _pending_admin_view() -> tuple[str, M]:
     reqs = [r async for r in db.payment_requests.find({"status": "pending"}).sort("created_at", 1).limit(20)]
     rows = [
         [B(
-            f"⏳ {r['req_id']} · {utils.clip(r.get('full_name') or r['user_id'], 16)} ({_short_dur(r.get('days', 0))})",
+            f"⏳ {r['req_id']} · {utils.clip(r.get('course_name') or r.get('full_name') or r['user_id'], 18)} ({_short_dur(r.get('days', 0))})",
             callback_data=f"p:req:{r['req_id']}",
         )]
         for r in reqs
@@ -728,28 +892,27 @@ async def _subs_admin_view() -> tuple[str, M]:
     return text, M(rows)
 
 
+async def _render_methods_screen(course: dict, plan: dict, all_plans: list[dict]) -> tuple[str, M]:
+    others = [x for x in all_plans if x["plan_id"] != plan["plan_id"]]
+    text = (
+        f"💳 <b>Choose Payment Method</b>\n\n"
+        f"Course: <b>{utils.esc(course['name'])}</b>\n"
+        f"Plan: <b>{utils.esc(plan['name'])}</b> ({_dur_label(plan['days'])} — <b>{utils.esc(plan['price'])}</b>)\n\n"
+        "Select your payment method below:"
+    )
+    return text, pay_methods_kb(course["course_id"], plan["plan_id"], others)
+
+
 def register(bot: Client):
 
     # ---------- user commands ----------
     @bot.on_message(filters.private & filters.command(["buy", "subscribe"]))
     async def buy_cmd(_, m: Message):
-        groups = [g async for g in db.groups.find({"active": True}).sort("title", 1)]
-        if not groups:
-            return await m.reply("❌ No groups are open for membership yet.")
-        if len(groups) == 1:
-            g = groups[0]
-            plans = await _sorted_active_plans()
-            if not plans:
-                return await m.reply("❌ No subscription plans configured yet.")
-            return await m.reply(
-                f"💎 <b>Buy Membership — {utils.esc(g.get('title') or g['chat_id'])}</b>\n\n"
-                "Choose a Monthly or One-Time subscription plan (regular member access only):",
-                reply_markup=pay_plans_kb(g["chat_id"], plans),
-            )
-        await m.reply(
-            "💎 <b>Buy Membership</b>\n\nChoose the group you want to join:",
-            reply_markup=pay_groups_kb(groups),
-        )
+        courses = await _sorted_courses(enabled_only=True)
+        if not courses:
+            return await m.reply("❌ Subscriptions are temporarily unavailable. Please tap Talk with Admin.", reply_markup=kb.verify_kb())
+        st = await db.get_settings()
+        await m.reply(st.get("buy_text") or config.DEFAULT_BUY_TEXT, reply_markup=pay_courses_kb(courses))
 
     @bot.on_message(filters.private & filters.command("mysub"))
     async def mysub_cmd(_, m: Message):
@@ -810,87 +973,138 @@ def register(bot: Client):
         if data == "cancel":
             STATE.pop(uid, None)
             await utils.safe_answer(q, "Back")
-            from .handlers_private import NOT_AUTH, worker_home_text
+            from .handlers_private import get_start_text, worker_home_text
             if await utils.get_session(uid):
                 t, k = await worker_home_text(uid)
                 return await utils.safe_edit(q.message, t, reply_markup=k)
-            return await utils.safe_edit(q.message, NOT_AUTH, reply_markup=kb.verify_kb())
+            mention = q.from_user.mention if hasattr(q.from_user, "mention") else utils.esc(q.from_user.first_name or "there")
+            return await utils.safe_edit(q.message, await get_start_text(mention), reply_markup=kb.verify_kb())
 
         if data == "my":
             await utils.safe_answer(q)
             t, k = await _my_sub_text(uid)
             return await utils.safe_edit(q.message, t, reply_markup=k)
 
-        if data == "start":
-            STATE.pop(uid, None)
-            groups = [g async for g in db.groups.find({"active": True}).sort("title", 1)]
-            if not groups:
-                return await utils.safe_answer(q, "No groups available yet.", show_alert=True)
-            await utils.safe_answer(q)
-            if len(groups) == 1:
-                g = groups[0]
-                plans = await _sorted_active_plans()
-                if not plans:
-                    return await utils.safe_edit(q.message, "❌ No plans configured yet.", reply_markup=kb.verify_kb())
-                return await utils.safe_edit(
-                    q.message,
-                    f"💎 <b>Buy Membership — {utils.esc(g.get('title') or g['chat_id'])}</b>\n\n"
-                    "Choose a Monthly or One-Time subscription plan (member access only):",
-                    reply_markup=pay_plans_kb(g["chat_id"], plans),
-                )
-            return await utils.safe_edit(
-                q.message,
-                "💎 <b>Buy Membership</b>\n\nChoose the group you want to join:",
-                reply_markup=pay_groups_kb(groups),
+        if data == "guide":
+            return await utils.safe_answer(
+                q,
+                "Buy an Amazon Gift Card or Google Play Recharge Code from Amazon, Paytm, PhonePe, or Google Pay, then paste the redeem code in this chat.",
+                show_alert=True,
             )
 
-        if data.startswith("grp:"):
-            cid = int(data[4:])
-            g = await db.groups.find_one({"chat_id": cid, "active": True})
-            plans = await _sorted_active_plans()
-            if not g or not plans:
-                return await utils.safe_answer(q, "Group or plans unavailable.", show_alert=True)
+        if data == "start":
+            STATE.pop(uid, None)
+            courses = await _sorted_courses(enabled_only=True)
+            if not courses:
+                return await utils.safe_answer(q, "All MBBS subscription options are currently disabled by admin.", show_alert=True)
+            st = await db.get_settings()
             await utils.safe_answer(q)
             return await utils.safe_edit(
                 q.message,
-                f"💎 <b>Buy Membership — {utils.esc(g.get('title') or cid)}</b>\n\nChoose a Monthly or One-Time plan:",
+                st.get("buy_text") or config.DEFAULT_BUY_TEXT,
+                reply_markup=pay_courses_kb(courses),
+            )
+
+        if data.startswith("yr:"):
+            cid = data[3:]
+            c = await db.courses.find_one({"course_id": cid})
+            if not c or not c.get("enabled", True):
+                return await utils.safe_answer(q, "This MBBS year is currently disabled by admin.", show_alert=True)
+            plans = await _sorted_active_plans()
+            st = await db.get_settings()
+            price_lines = "\n".join(
+                f"• <b>{utils.esc(p['name'])}</b> ({_short_dur(p['days'])}): <b>{utils.esc(p['price'])}</b>"
+                for p in plans
+            ) or "<i>Contact admin for pricing</i>"
+            await utils.safe_answer(q)
+            return await utils.safe_edit(
+                q.message,
+                f"📘 <b>{utils.esc(c['name'])}</b>\n\n"
+                f"{price_lines}\n\n"
+                "Choose an option below (regular member access only):",
+                reply_markup=pay_year_actions_kb(c, st.get("demo_url", "")),
+            )
+
+        if data.startswith("demo:"):
+            cid = data[5:]
+            c = await db.courses.find_one({"course_id": cid})
+            if not c:
+                return await utils.safe_answer(q, "Course not found.", show_alert=True)
+            await utils.safe_answer(q)
+            return await utils.safe_edit(
+                q.message,
+                f"🎬 <b>{utils.esc(c['name'])} — Demo</b>\n\n"
+                "Admin has not linked a demo URL for this year yet. Tap <b>Talk with Admin</b> to request a demo preview, or tap <b>Buy</b> to continue.",
+                reply_markup=M([
+                    [B("💎 Buy", callback_data=f"pay:buy:{cid}"), B("💬 Talk with Admin", callback_data="sup:start")],
+                    [B("⬅️ Back", callback_data=f"pay:yr:{cid}")],
+                ]),
+            )
+
+        if data.startswith("buy:"):
+            cid = data[4:]
+            c = await db.courses.find_one({"course_id": cid, "enabled": True})
+            plans = await _sorted_active_plans()
+            if not c or not plans:
+                return await utils.safe_answer(q, "Course or plans unavailable.", show_alert=True)
+            await utils.safe_answer(q)
+            return await utils.safe_edit(
+                q.message,
+                f"💎 <b>Buy — {utils.esc(c['name'])}</b>\n\nChoose your Monthly or One-Time subscription plan:",
                 reply_markup=pay_plans_kb(cid, plans),
             )
 
+        if data.startswith("methods:"):
+            cid = data[8:]
+            c = await db.courses.find_one({"course_id": cid, "enabled": True})
+            plans = await _sorted_active_plans()
+            if not c or not plans:
+                return await utils.safe_answer(q, "Course or plans unavailable.", show_alert=True)
+            default_plan = next((p for p in plans if p["plan_id"] == "monthly"), plans[0])
+            await utils.safe_answer(q)
+            t, k = await _render_methods_screen(c, default_plan, plans)
+            return await utils.safe_edit(q.message, t, reply_markup=k)
+
         if data.startswith("plan:"):
-            _, cid_s, plan_id = data.split(":", 2)
-            cid = int(cid_s)
-            p = await db.plans.find_one({"plan_id": plan_id, "active": True})
-            g = await db.groups.find_one({"chat_id": cid, "active": True})
-            if not p or not g:
+            _, cid, plan_id = data.split(":", 2)
+            c = await db.courses.find_one({"course_id": cid, "enabled": True})
+            plans = await _sorted_active_plans()
+            p = next((x for x in plans if x["plan_id"] == plan_id), None)
+            if not c or not p:
                 return await utils.safe_answer(q, "Plan unavailable.", show_alert=True)
             await utils.safe_answer(q)
-            return await utils.safe_edit(
-                q.message,
-                f"💎 <b>{utils.esc(p['name'])}</b> ({_dur_label(p['days'])} — {utils.esc(p['price'])})\n"
-                f"Group: <b>{utils.esc(g.get('title') or cid)}</b>\n\n"
-                "Select your payment method:",
-                reply_markup=pay_methods_kb(cid, plan_id),
-            )
+            t, k = await _render_methods_screen(c, p, plans)
+            return await utils.safe_edit(q.message, t, reply_markup=k)
 
         if data.startswith("meth:"):
-            _, cid_s, plan_id, method = data.split(":", 3)
-            cid = int(cid_s)
+            _, cid, plan_id, method = data.split(":", 3)
             if method not in METHODS:
                 return await utils.safe_answer(q, "Unsupported method", show_alert=True)
+            c = await db.courses.find_one({"course_id": cid, "enabled": True})
             p = await db.plans.find_one({"plan_id": plan_id, "active": True})
-            g = await db.groups.find_one({"chat_id": cid, "active": True})
-            if not p or not g:
-                return await utils.safe_answer(q, "Plan unavailable.", show_alert=True)
-            STATE[uid] = {"step": "pay_code", "chat_id": cid, "plan_id": plan_id, "method": method}
+            if not c or not p:
+                return await utils.safe_answer(q, "Course or plan unavailable.", show_alert=True)
+            g = await _resolve_course_group(c)
+            if not g:
+                return await utils.safe_answer(q, "No group registered yet. Contact admin.", show_alert=True)
+            STATE[uid] = {
+                "step": "pay_code",
+                "course_id": cid,
+                "course_name": c["name"],
+                "chat_id": g["chat_id"],
+                "plan_id": plan_id,
+                "method": method,
+            }
+            st = await db.get_settings()
+            info_text = st.get("payment_info_text") or config.DEFAULT_PAYMENT_INFO_TEXT
             await utils.safe_answer(q)
             return await utils.safe_edit(
                 q.message,
-                f"🔑 <b>Send your {utils.esc(METHODS[method])}</b>\n\n"
-                f"Group: <b>{utils.esc(g.get('title') or cid)}</b>\n"
-                f"Plan: <b>{utils.esc(p['name'])}</b> ({_dur_label(p['days'])} — {utils.esc(p['price'])})\n\n"
-                "Paste the redeem code now (your message will be deleted immediately and sent securely to the admin verification channel).",
-                reply_markup=kb.cancel_kb("pay:cancel"),
+                f"🔑 <b>Submit {utils.esc(METHODS[method])}</b>\n\n"
+                f"Course: <b>{utils.esc(c['name'])}</b>\n"
+                f"Plan: <b>{utils.esc(p['name'])}</b> ({_dur_label(p['days'])} — <b>{utils.esc(p['price'])}</b>)\n\n"
+                f"{info_text}",
+                reply_markup=pay_submit_code_kb(st.get("redeem_guide_url", "")),
             )
 
     # ---------- admin review channel approve/reject/revoke (payadm:*) ----------
@@ -904,7 +1118,6 @@ def register(bot: Client):
 
         if action == "ok" and len(parts) >= 3:
             req_id = parts[2]
-            # Atomic transition pending -> approved so two admins cannot double-approve
             req = await db.payment_requests.find_one_and_update(
                 {"req_id": req_id, "status": "pending"},
                 {"$set": {"status": "approved", "reviewed_by": uid, "reviewed_at": db.now()}},
@@ -914,7 +1127,6 @@ def register(bot: Client):
             await utils.safe_answer(q, "Verifying & creating single-use join link…")
             ok, msg, exp_str = await _grant_membership_and_send_link(bot, req, uid)
             if not ok:
-                # Roll back to pending so admin can fix bot permissions and retry
                 await db.payment_requests.update_one(
                     {"req_id": req_id},
                     {"$set": {"status": "pending", "reviewed_by": None, "reviewed_at": None}},
@@ -947,8 +1159,8 @@ def register(bot: Client):
                     req["user_id"],
                     f"❌ <b>Payment Rejected</b>\n\n"
                     f"Request <code>{utils.esc(req_id)}</code> could not be verified (invalid or already redeemed code).\n"
-                    "Please check your code and submit a new request if needed.",
-                    reply_markup=M([[B("💎 Try Again", callback_data="pay:start")]]),
+                    "Please check your code and try again, or tap Talk with Admin.",
+                    reply_markup=M([[B("💎 Try Again", callback_data="pay:start"), B("💬 Talk with Admin", callback_data="sup:start")]]),
                 )
             except Exception:
                 pass
@@ -974,7 +1186,7 @@ def register(bot: Client):
                 reply_markup=None,
             )
 
-    # ---------- admin panel payment management callbacks (p:*) ----------
+    # ---------- admin panel payment, pricing & MBBS courses callbacks (p:*) ----------
     @bot.on_callback_query(filters.regex(r"^p:"))
     async def pay_admin_cb(_, q: CallbackQuery):
         uid = q.from_user.id
@@ -987,6 +1199,89 @@ def register(bot: Client):
             await utils.safe_answer(q)
             t, k = await _pay_admin_text()
             return await utils.safe_edit(q.message, t, reply_markup=k)
+
+        if data == "courses":
+            STATE.pop(uid, None)
+            await utils.safe_answer(q)
+            t, k = await _courses_admin_view()
+            return await utils.safe_edit(q.message, t, reply_markup=k)
+
+        if data.startswith("course:"):
+            cid = data[7:]
+            STATE.pop(uid, None)
+            t, k = await _course_detail_view(cid)
+            if not t:
+                return await utils.safe_answer(q, "Course not found", show_alert=True)
+            await utils.safe_answer(q)
+            return await utils.safe_edit(q.message, t, reply_markup=k)
+
+        if data.startswith("ctoggle:"):
+            cid = data[8:]
+            c = await db.courses.find_one({"course_id": cid})
+            if not c:
+                return await utils.safe_answer(q, "Course not found", show_alert=True)
+            new_on = not bool(c.get("enabled", True))
+            await db.courses.update_one({"course_id": cid}, {"$set": {"enabled": new_on}})
+            await db.log("course_toggle", uid, extra=f"{cid}={'ON' if new_on else 'OFF'}")
+            await utils.safe_answer(q, f"{c['name']}: {'Enabled' if new_on else 'Disabled'}")
+            t, k = await _courses_admin_view()
+            return await utils.safe_edit(q.message, t, reply_markup=k)
+
+        if data.startswith("cdemo:"):
+            cid = data[6:]
+            c = await db.courses.find_one({"course_id": cid})
+            if not c:
+                return await utils.safe_answer(q, "Course not found", show_alert=True)
+            STATE[uid] = {"step": f"p_cdemo:{cid}"}
+            await utils.safe_answer(q)
+            return await utils.safe_edit(
+                q.message,
+                f"🎬 <b>Set Demo Link — {utils.esc(c['name'])}</b>\n\n"
+                f"Current: <code>{utils.esc(c.get('demo_url') or '(not set)')}</code>\n\n"
+                "Send the Demo URL (starting with <code>https://</code>), or send <code>clear</code> to use the default link.",
+                reply_markup=kb.cancel_kb(f"p:course:{cid}"),
+            )
+
+        if data.startswith("cname:"):
+            cid = data[6:]
+            c = await db.courses.find_one({"course_id": cid})
+            if not c:
+                return await utils.safe_answer(q, "Course not found", show_alert=True)
+            STATE[uid] = {"step": f"p_cname:{cid}"}
+            await utils.safe_answer(q)
+            return await utils.safe_edit(
+                q.message,
+                f"✏️ <b>Rename Button — {utils.esc(c['name'])}</b>\n\nSend the new button text:",
+                reply_markup=kb.cancel_kb(f"p:course:{cid}"),
+            )
+
+        if data.startswith("cgrp:"):
+            cid = data[5:]
+            c = await db.courses.find_one({"course_id": cid})
+            if not c:
+                return await utils.safe_answer(q, "Course not found", show_alert=True)
+            groups = [g async for g in db.groups.find({"active": True}).sort("title", 1)]
+            rows = [
+                [B(f"👥 {utils.clip(g.get('title') or g['chat_id'], 30)}", callback_data=f"p:cgrpset:{cid}:{g['chat_id']}")]
+                for g in groups
+            ]
+            rows.append([B("🔄 Auto (Default Group)", callback_data=f"p:cgrpset:{cid}:0")])
+            rows.append([B("⬅️ Back", callback_data=f"p:course:{cid}")])
+            await utils.safe_answer(q)
+            return await utils.safe_edit(
+                q.message,
+                f"👥 <b>Bind Target Group — {utils.esc(c['name'])}</b>\n\nSelect which group buyers of this year receive a single-use link for:",
+                reply_markup=M(rows),
+            )
+
+        if data.startswith("cgrpset:"):
+            _, cid, gid_s = data.split(":", 2)
+            gid = int(gid_s)
+            await db.courses.update_one({"course_id": cid}, {"$set": {"chat_id": gid}})
+            await db.log("course_group", uid, extra=f"{cid}={gid}")
+            await utils.safe_answer(q, "Target group updated")
+            t, k = await _course_detail_view(cid)
+            return await utils.safe_edit(q.message, t or "Updated", reply_markup=k or kb.back_admin())
 
         if data == "pricing":
             STATE.pop(uid, None)
@@ -1125,8 +1420,10 @@ def register(bot: Client):
             is_life = bool(sub.get("is_lifetime") or sub.get("expires_at") is None)
             exp = db.ensure_utc(sub.get("expires_at"))
             exp_str = "Never (One-Time Lifetime)" if is_life else (exp.strftime("%Y-%m-%d %H:%M UTC") if exp else "-")
+            course_line = f"Course: <b>{utils.esc(sub['course_name'])}</b>\n" if sub.get("course_name") else ""
             text = (
                 f"👤 <b>{utils.esc(sub.get('full_name') or target_uid)}</b> (<code>{target_uid}</code>)\n"
+                f"{course_line}"
                 f"Group: <b>{utils.esc(sub.get('chat_title') or cid)}</b>\n"
                 f"Plan: {utils.esc(sub.get('plan_name', 'Member'))}\n"
                 f"Status: <b>{utils.esc(sub.get('status'))}</b>\n"

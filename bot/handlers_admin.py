@@ -5,19 +5,68 @@ from pymongo.errors import DuplicateKeyError
 from . import config, db, utils, protect, keyboards as kb
 from .handlers_private import STATE, CI
 
+from pyrogram.types import InlineKeyboardMarkup as M, InlineKeyboardButton as B
+
 NUM_KEYS = {
     "auto_on_minutes": (0, 1440),
     "daily_limit": (1, 100),
     "session_minutes": (1, 1440),
     "warn_limit": (1, 20),
 }
+URL_KEYS = {"redeem_guide_url", "demo_url"}
+CONTENT_KEYS = {
+    "start_text",
+    "help_text",
+    "buy_text",
+    "payment_info_text",
+    "redeem_guide_url",
+    "demo_url",
+    "support_welcome_text",
+}
 LABELS = {
     "auto_on_minutes": "Auto-ON minutes after OFF (0 = disabled)",
     "daily_limit": "Daily unlock limit per worker",
     "session_minutes": "Login session minutes",
     "warn_limit": "Warns before ban",
-    "welcome_text": "Welcome text ({mention}, {chat} allowed)",
+    "welcome_text": "Group Welcome text ({mention}, {chat} allowed)",
+    "start_text": "Bot /start Welcome text (supports {mention} and HTML)",
+    "help_text": "Bot /help text (supports HTML)",
+    "buy_text": "Buy Subscription (MBBS Years) header text",
+    "payment_info_text": "Submit Redeem Code page instructions",
+    "redeem_guide_url": "Link for 'How to Get Gift Card / Redeem Code' inline button (https://... or 'clear')",
+    "demo_url": "Default Demo button link (https://... or 'clear')",
+    "support_welcome_text": "Talk with Admin (Live Support) welcome text",
 }
+
+
+async def _content_panel_view():
+    st = await db.get_settings()
+    guide = st.get("redeem_guide_url") or ""
+    demo = st.get("demo_url") or ""
+    guide_disp = f"<code>{utils.esc(guide)}</code>" if guide else "<i>Not set (uses built-in guide text)</i>"
+    demo_disp = f"<code>{utils.esc(demo)}</code>" if demo else "<i>Not set (uses per-year Demo URLs)</i>"
+    text = (
+        "📝 <b>Bot Texts &amp; Inline Links Panel</b>\n\n"
+        f"Start Text: <i>{utils.esc(utils.clip(st.get('start_text', ''), 70))}</i>\n"
+        f"Buy Menu Text: <i>{utils.esc(utils.clip(st.get('buy_text', ''), 70))}</i>\n"
+        f"Submit Code Info: <i>{utils.esc(utils.clip(st.get('payment_info_text', ''), 70))}</i>\n"
+        f"Redeem Guide Link: {guide_disp}\n"
+        f"Default Demo Link: {demo_disp}\n"
+        f"Support Welcome: <i>{utils.esc(utils.clip(st.get('support_welcome_text', ''), 70))}</i>\n\n"
+        "<i>Tap any item below to customize what users see in Telegram.</i>"
+    )
+    markup = M([
+        [B("✏️ Edit Start Text", callback_data="a:set:start_text"),
+         B("✏️ Edit Help Text", callback_data="a:set:help_text")],
+        [B("✏️ Edit Buy Header", callback_data="a:set:buy_text"),
+         B("✏️ Edit Payment Info", callback_data="a:set:payment_info_text")],
+        [B("🔗 Set 'How to Get Code' Link", callback_data="a:set:redeem_guide_url")],
+        [B("🎬 Set Default Demo Link", callback_data="a:set:demo_url")],
+        [B("💬 Edit Support Welcome", callback_data="a:set:support_welcome_text")],
+        [B("🔄 Reset Default Texts", callback_data="a:content_reset")],
+        [B("⬅️ Admin panel", callback_data="a:home")],
+    ])
+    return text, markup
 
 
 async def panel_text() -> str:
@@ -162,6 +211,9 @@ async def admin_step(client, m: Message, st: dict):
     if step.startswith("p_"):
         from . import payments
         return await payments.admin_step(client, m, st)
+    if step.startswith("sup_"):
+        from . import support
+        return await support.admin_step(client, m, st)
 
     if step == "a_addw":
         parts = m.text.split(maxsplit=2)
@@ -223,20 +275,36 @@ async def admin_step(client, m: Message, st: dict):
         if key not in LABELS:
             STATE.pop(uid, None)
             return await m.reply("❌ Unknown setting.", reply_markup=kb.back_admin())
+        back_cb = "a:content" if key in CONTENT_KEYS else "a:home"
         if key in NUM_KEYS:
             lo, hi = NUM_KEYS[key]
             raw = m.text.strip()
             if not raw.isdigit() or not lo <= int(raw) <= hi:
                 return await m.reply(
                     f"❌ Send a number between {lo} and {hi}, or tap Cancel.",
-                    reply_markup=kb.back_admin(cancel=True),
+                    reply_markup=kb.cancel_kb(back_cb),
                 )
             val = int(raw)
+        elif key in URL_KEYS:
+            raw = m.text.strip()
+            if raw.lower() in ("clear", "none", "off", "-"):
+                val = ""
+            elif raw.startswith(("http://", "https://")) and " " not in raw:
+                val = raw
+            else:
+                return await m.reply(
+                    "❌ Send a valid URL starting with <code>https://</code> (or send <code>clear</code> to remove it).",
+                    reply_markup=kb.cancel_kb(back_cb),
+                )
         else:
             val = m.text
         STATE.pop(uid, None)
         await db.set_setting(key, val)
-        await db.log("setting", uid, extra={key: val})
+        await db.log("setting", uid, extra={key: str(val)[:80]})
+        if key in CONTENT_KEYS:
+            t, k = await _content_panel_view()
+            disp = utils.esc(val) if val else "(cleared)"
+            return await m.reply(f"✅ <b>{LABELS[key]}</b> updated to:\n<code>{disp}</code>\n\n" + t, reply_markup=k)
         return await m.reply(
             f"✅ {LABELS[key]} set to:\n<code>{utils.esc(val)}</code>",
             reply_markup=kb.back_admin(),
@@ -364,17 +432,32 @@ def register(app: Client):
                 reply_markup=kb.back_admin(cancel=True),
             )
 
+        if data == "content":
+            STATE.pop(uid, None)
+            await utils.safe_answer(q)
+            t, k = await _content_panel_view()
+            return await utils.safe_edit(q.message, t, reply_markup=k)
+
+        if data == "content_reset":
+            for k_name in CONTENT_KEYS:
+                await db.set_setting(k_name, config.DEFAULT_SETTINGS[k_name])
+            await db.log("setting", uid, extra="content_reset")
+            await utils.safe_answer(q, "Restored default bot texts", show_alert=True)
+            t, k = await _content_panel_view()
+            return await utils.safe_edit(q.message, t, reply_markup=k)
+
         if data.startswith("set:"):
             key = data[4:]
             if key not in LABELS:
                 return await utils.safe_answer(q, "Unknown setting", show_alert=True)
             STATE[uid] = {"step": f"a_set:{key}"}
-            cur = (await db.get_settings())[key]
+            cur = (await db.get_settings()).get(key, "")
+            cancel_cb = "a:content" if key in CONTENT_KEYS else "a:home"
             await utils.safe_answer(q)
             return await utils.safe_edit(
                 q.message,
-                f"✏️ {LABELS[key]}\nCurrent: <code>{utils.esc(cur)}</code>\n\nSend the new value.",
-                reply_markup=kb.back_admin(cancel=True),
+                f"✏️ <b>{LABELS[key]}</b>\nCurrent:\n<code>{utils.esc(cur) or '(not set)'}</code>\n\nSend the new value below.",
+                reply_markup=kb.cancel_kb(cancel_cb),
             )
 
         if data == "welcome_toggle":

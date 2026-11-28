@@ -2,22 +2,26 @@
 
 Two cleanly separated systems in one bot:
 1. **Worker Restriction Control**: Authorised **workers** log in (Login ID + Secret Key) to temporarily toggle a group's **"Restrict saving content"** ON/OFF (auto-re-enables after 5 minutes, daily OFF unlock limit).
-2. **Paid Monthly & One-Time Membership (Google Pay Recharge Code & Amazon Gift Card)**: Regular users submit a redeem code via `/buy` or **Buy Membership** → Admins set **Monthly** and **One-Time (Lifetime)** prices in `/admin` → **💰 Set Prices** (`/setprice`) and verify codes in a dedicated **Admin Review Channel** → Bot sends a **single-user (1-use) join link** → Bot tracks monthly durations and **automatically removes expired monthly members** while keeping one-time lifetime members active. Paid members get **member-only group access** and never receive worker or admin privileges.
+2. **Paid MBBS Subscription System (Amazon Gift Card & Google Play Recharge Code)**: Users tap **Buy Subscription** → select **MBBS 1st / 2nd / 3rd / 4th Year** (each toggleable ON/OFF by admin) → see **Demo**, **Buy**, and **Choose Payment Method** → select **Amazon Gift Card** or **Google Play Recharge Code** → submit their code (with an admin-configurable **"How to Get a Gift Card / Redeem Code"** inline link button) → Admins verify in the **Admin Review Channel** → Bot sends a **single-user (1-use) join link** (strict member-only isolation; monthly plans auto-remove on expiry while one-time plans stay lifetime).
+3. **Livegram-Style Live Support ("Talk with Admin")**: Users tap **Talk with Admin** (`/support`) to send texts, photos, or files directly to admins; admins simply swipe/reply to any forwarded message (or tap Reply) to answer directly in the user's DM.
 
 ## Features
-- **Payments, Pricing Panel & Subscriptions**:
-  - Dedicated **Admin Pricing Panel** (`/admin` → **💰 Set Prices** or `/setprice`) to set and toggle prices for **Monthly Subscription** (customizable days, default 30d) and **One-Time Subscription** (lifetime access, no expiry), plus custom extra plans
-  - Supports **Google Pay Recharge Code** and **Amazon Gift Card**
-  - Duplicate-code protection + immediate deletion of user's code message
-  - Dedicated Admin Review Channel (`PAYMENT_CHANNEL_ID` or `/setpaychannel`) with one-tap **✅ Verify & Send Join Link** and **❌ Reject** buttons
-  - Issues true single-user (`member_limit=1`), 24h expiring invite links
-  - Strict role isolation: subscribers are regular group members only (cannot access Worker Verify or `/admin`)
-  - Automated expiry analyzer: sends 24h renewal warning DM and automatically kicks expired monthly members (allowing rejoin upon renewal); skips one-time lifetime members safely
+- **MBBS Course Flow, Pricing Panel & Subscriptions**:
+  - 4 MBBS Year inline buttons (**MBBS 1st Year** to **MBBS 4th Year**), each individually toggleable ON/OFF, with per-year Demo link and target group mapping in `/admin` → **📚 MBBS Years & Demo**
+  - Year view with 3 inline buttons: **🎬 Demo**, **💎 Buy** (Monthly / One-Time), and **💳 Choose Payment Method** (**🎁 Amazon Gift Card** / **💳 Google Play Recharge Code**)
+  - Submit Code screen includes an inline **❓ How to Get a Gift Card / Redeem Code** button whose URL is set by admin in `/admin` → **📝 Texts & Links**
+  - Dedicated **Admin Pricing Panel** (`/admin` → **💰 Set Prices** or `/setprice`) to set and toggle prices for **Monthly** (customizable days, default 30d) and **One-Time** (lifetime, no expiry) subscriptions
+  - Admin-editable **Start Text**, **Help Text**, **Buy Header**, **Payment Instructions**, **Redeem Guide Link**, **Default Demo Link**, and **Support Welcome Text** inside `/admin` → **📝 Texts & Links**
+  - Dedicated Admin Review Channel (`PAYMENT_CHANNEL_ID` or `/setpaychannel`) with one-tap **✅ Verify & Send Join Link** and **❌ Reject** buttons, issuing true `member_limit=1` invite links (member-only access, never worker controls)
+  - Automated expiry analyzer: sends 24h renewal warning DM and automatically kicks expired monthly members; skips one-time lifetime members safely
+- **Livegram-Style Talk with Admin (`/support`)**:
+  - Relays user messages & media to Owner/Admin DMs or a dedicated support group (`/setsupportchat` / `SUPPORT_CHAT_ID`)
+  - Admins swipe/reply directly to forwarded messages or tap **💬 Reply**, and can block/unblock abusive users
 - **Worker Verification & Restriction Toggle**:
   - Verify button → Login ID → Secret Key (auto-deleted, non-blocking bcrypt hash, lockout after 5 wrong tries)
   - Per-group ON/OFF buttons, live Telegram status sync, restart-safe auto-ON timer, helper userbot peer-cache warmup
 - **Admin Panel & Group Tools**:
-  - Manage workers, admins (owner-only), groups, payments, plans, subscribers, helper account, and logs
+  - Manage workers, admins (owner-only), groups, MBBS years, texts & links, payments, prices, subscribers, live support, helper account, and logs
   - Group commands: `/register`, `/status`, `/ban`, `/unban`, `/kick`, `/mute [min]`, `/unmute`, `/warn`, `/unwarn`, `/pin`, `/unpin`, `/del`, `/purge`, `/lock`, `/unlock`, `/rules`, `/setrules`, welcome messages
 
 ## Setup

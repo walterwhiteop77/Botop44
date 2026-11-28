@@ -56,11 +56,23 @@ class _State(dict):
 STATE = _State()
 CI = db.CI
 
-NOT_AUTH = (
-    "👋 <b>Welcome to GuardBot</b>\n\n"
-    "• <b>Members:</b> Tap <b>Buy Membership</b> to subscribe with a Google Pay recharge code or Amazon gift card and get your single-use join link.\n"
-    "• <b>Authorised Workers:</b> Tap <b>Worker Verify</b> to log in with your staff Login ID & Secret Key."
-)
+from . import config
+
+NOT_AUTH = config.DEFAULT_START_TEXT
+
+
+async def get_start_text(mention: str = "there") -> str:
+    st = await db.get_settings()
+    tpl = st.get("start_text") or config.DEFAULT_START_TEXT
+    try:
+        return tpl.replace("{mention}", mention)
+    except Exception:
+        return tpl
+
+
+async def get_help_text() -> str:
+    st = await db.get_settings()
+    return st.get("help_text") or config.DEFAULT_HELP_TEXT
 
 
 async def worker_home_text(user_id: int):
@@ -106,7 +118,8 @@ def register(app: Client):
             t, k = await worker_home_text(uid)
             return await m.reply(t, reply_markup=k)
         extra = "\n\n🛡 You are an admin — use /admin." if await utils.is_admin(uid) else ""
-        await m.reply(f"👋 Hi {m.from_user.mention}!\n\n{NOT_AUTH}{extra}", reply_markup=kb.verify_kb())
+        welcome = await get_start_text(m.from_user.mention)
+        await m.reply(f"{welcome}{extra}", reply_markup=kb.verify_kb())
 
     @app.on_message(filters.private & filters.command("cancel"))
     async def cancel(_, m: Message):
@@ -125,13 +138,13 @@ def register(app: Client):
     @app.on_message(filters.private & filters.command("help"))
     async def help_cmd(_, m: Message):
         logged_in = bool(await utils.get_session(m.from_user.id))
-        await m.reply(HELP, reply_markup=kb.help_kb(logged_in))
+        await m.reply(await get_help_text(), reply_markup=kb.help_kb(logged_in))
 
     @app.on_callback_query(filters.regex(r"^help$"))
     async def help_cb(_, q: CallbackQuery):
         logged_in = bool(await utils.get_session(q.from_user.id))
         await utils.safe_answer(q)
-        await utils.safe_edit(q.message, HELP, reply_markup=kb.help_kb(logged_in))
+        await utils.safe_edit(q.message, await get_help_text(), reply_markup=kb.help_kb(logged_in))
 
     @app.on_callback_query(filters.regex(r"^noop$"))
     async def noop(_, q: CallbackQuery):
@@ -145,7 +158,8 @@ def register(app: Client):
         if await utils.get_session(uid):
             t, k = await worker_home_text(uid)
             return await utils.safe_edit(q.message, t, reply_markup=k)
-        await utils.safe_edit(q.message, NOT_AUTH, reply_markup=kb.verify_kb())
+        mention = q.from_user.mention if hasattr(q.from_user, "mention") else utils.esc(q.from_user.first_name or "there")
+        await utils.safe_edit(q.message, await get_start_text(mention), reply_markup=kb.verify_kb())
 
     @app.on_callback_query(filters.regex(r"^verify$"))
     async def verify(_, q: CallbackQuery):
@@ -171,13 +185,15 @@ def register(app: Client):
         await _clear_flow(q.from_user.id)
         await db.sessions.delete_one({"user_id": q.from_user.id})
         await utils.safe_answer(q, "Logged out")
-        await utils.safe_edit(q.message, "🚪 Logged out.\n\n" + NOT_AUTH, reply_markup=kb.verify_kb())
+        mention = q.from_user.mention if hasattr(q.from_user, "mention") else utils.esc(q.from_user.first_name or "there")
+        await utils.safe_edit(q.message, "🚪 Logged out.\n\n" + await get_start_text(mention), reply_markup=kb.verify_kb())
 
     @app.on_callback_query(filters.regex(r"^home$"))
     async def home(_, q: CallbackQuery):
         if not await utils.get_session(q.from_user.id):
             await utils.safe_answer(q, "Session expired")
-            return await utils.safe_edit(q.message, "⌛ Session expired.\n\n" + NOT_AUTH, reply_markup=kb.verify_kb())
+            mention = q.from_user.mention if hasattr(q.from_user, "mention") else utils.esc(q.from_user.first_name or "there")
+            return await utils.safe_edit(q.message, "⌛ Session expired.\n\n" + await get_start_text(mention), reply_markup=kb.verify_kb())
         await utils.safe_answer(q, "Refreshed")
         t, k = await worker_home_text(q.from_user.id)
         await utils.safe_edit(q.message, t, reply_markup=k)
@@ -186,7 +202,8 @@ def register(app: Client):
     async def group_view(_, q: CallbackQuery):
         if not await utils.get_session(q.from_user.id):
             await utils.safe_answer(q, "Session expired")
-            return await utils.safe_edit(q.message, "⌛ Session expired.\n\n" + NOT_AUTH, reply_markup=kb.verify_kb())
+            mention = q.from_user.mention if hasattr(q.from_user, "mention") else utils.esc(q.from_user.first_name or "there")
+            return await utils.safe_edit(q.message, "⌛ Session expired.\n\n" + await get_start_text(mention), reply_markup=kb.verify_kb())
         cid = int(q.matches[0].group(1))
         g = await db.groups.find_one({"chat_id": cid, "active": True})
         if not g:
@@ -304,11 +321,15 @@ def register(app: Client):
             await db.log("login_ok", uid, w["login_id"])
             t, k = await worker_home_text(uid)
             return await m.reply("🎉 Verified!\n\n" + t, reply_markup=k)
+        if step == "support_chat":
+            from . import support
+            if await support.relay_user_message(client, m):
+                return
         if step.startswith("pay_"):
             from . import payments
             if await payments.user_step(client, m, st):
                 return
-        # admin & userbot steps are handled in handlers_admin
+        # admin, userbot & live support admin steps are handled in handlers_admin
         from .handlers_admin import admin_step
         await admin_step(client, m, st)
 

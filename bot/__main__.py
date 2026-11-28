@@ -4,7 +4,7 @@ from datetime import timedelta
 from aiohttp import web
 from pyrogram import Client, idle, enums
 from . import config, db, protect
-from . import handlers_private, handlers_admin, handlers_group, userbot, payments
+from . import handlers_private, handlers_admin, handlers_group, userbot, payments, support
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("guardbot")
@@ -83,6 +83,7 @@ async def health_server():
 async def main():
     await db.init_indexes()
     await db.ensure_default_plans()
+    await db.ensure_default_courses()
     await handlers_private.STATE.load()
     bot = Client(
         "guardbot",
@@ -97,6 +98,7 @@ async def main():
     handlers_group.register(bot)
     userbot.register(bot)
     payments.register(bot)
+    support.register(bot)
     protect.register(bot)
 
     runner = await health_server()

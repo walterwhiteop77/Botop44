@@ -11,6 +11,7 @@ from .config import (
     DB_NAME,
     DEFAULT_SETTINGS,
     DEFAULT_PLANS,
+    DEFAULT_COURSES,
     SESSION_SECRET,
     API_HASH,
     BOT_TOKEN,
@@ -29,8 +30,11 @@ settings_col = db.settings              # {_id: "global", ...}
 warns = db.warns                        # {chat_id, user_id, count}
 attempts = db.attempts                  # {user_id, count, locked_until}
 plans = db.plans                        # {plan_id, name, days, price, active}
-payment_requests = db.payment_requests  # {req_id, user_id, chat_id, plan_id, method, code, code_norm, status, ...}
-subscriptions = db.subscriptions        # {chat_id, user_id, plan_name, started_at, expires_at, status, reminded_24h, ...}
+courses = db.courses                    # {course_id, name, order, enabled, demo_url, chat_id}
+payment_requests = db.payment_requests  # {req_id, user_id, chat_id, course_id, plan_id, method, code, code_norm, status, ...}
+subscriptions = db.subscriptions        # {chat_id, user_id, course_name, plan_name, started_at, expires_at, status, ...}
+support_map = db.support_map            # {admin_chat_id, admin_msg_id, user_id, user_name, created_at}
+support_blocked = db.support_blocked    # {user_id, blocked_by, at}
 
 CI = {"locale": "en", "strength": 2}    # case-insensitive Login ID match
 
@@ -63,16 +67,24 @@ async def init_indexes():
     await attempts.create_index("user_id", unique=True)
     await logs.create_index([("at", -1)])
     await plans.create_index("plan_id", unique=True)
+    await courses.create_index("course_id", unique=True)
     await payment_requests.create_index("req_id", unique=True)
     await payment_requests.create_index("status")
     await payment_requests.create_index("code_norm")
     await subscriptions.create_index([("chat_id", 1), ("user_id", 1)], unique=True)
     await subscriptions.create_index([("status", 1), ("expires_at", 1)])
+    await support_map.create_index([("admin_chat_id", 1), ("admin_msg_id", 1)], unique=True)
+    await support_blocked.create_index("user_id", unique=True)
 
 
 async def ensure_default_plans():
     for p in DEFAULT_PLANS:
         await plans.update_one({"plan_id": p["plan_id"]}, {"$setOnInsert": dict(p)}, upsert=True)
+
+
+async def ensure_default_courses():
+    for c in DEFAULT_COURSES:
+        await courses.update_one({"course_id": c["course_id"]}, {"$setOnInsert": dict(c)}, upsert=True)
 
 
 # ---------- settings ----------

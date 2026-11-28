@@ -4,8 +4,9 @@ from .utils import clip
 
 def verify_kb():
     return M([
-        [B("💎 Buy Membership", callback_data="pay:start"), B("📋 My Subscription", callback_data="pay:my")],
-        [B("🔐 Worker Verify", callback_data="verify"), B("ℹ️ Help", callback_data="help")],
+        [B("💎 Buy Subscription", callback_data="pay:start"), B("📋 My Subscription", callback_data="pay:my")],
+        [B("💬 Talk with Admin", callback_data="sup:start"), B("ℹ️ Help", callback_data="help")],
+        [B("🔐 Worker Verify", callback_data="verify")],
     ])
 
 
@@ -48,13 +49,14 @@ def admin_kb():
         [B("👷 Workers", callback_data="a:workers"), B("➕ Add worker", callback_data="a:addw")],
         [B("👥 Groups", callback_data="a:groups"), B("📜 Logs", callback_data="a:logs")],
         [B("💳 Payments & Subs", callback_data="p:home"), B("💰 Set Prices", callback_data="p:pricing")],
+        [B("📚 MBBS Years & Demo", callback_data="p:courses"), B("📝 Texts & Links", callback_data="a:content")],
+        [B("💬 Live Support", callback_data="supadm:home"), B("🤖 Helper account", callback_data="ub:home")],
         [B("⏱ Auto-ON time", callback_data="a:set:auto_on_minutes"),
          B("🔢 Daily limit", callback_data="a:set:daily_limit")],
         [B("⌛ Session time", callback_data="a:set:session_minutes"),
          B("⚠️ Warn limit", callback_data="a:set:warn_limit")],
         [B("👋 Welcome text", callback_data="a:set:welcome_text"),
          B("👋 Welcome on/off", callback_data="a:welcome_toggle")],
-        [B("🤖 Helper account (userbot)", callback_data="ub:home")],
         [B("🛡 Admins", callback_data="a:admins"), B("🧹 Reset today's usage", callback_data="a:resetusage")],
     ])
 
