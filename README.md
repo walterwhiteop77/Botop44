@@ -12,8 +12,8 @@ Two cleanly separated systems in one bot:
   - Submit Code screen includes a separate payment-method-specific **❓ How to Buy Amazon Gift Card** or **❓ How to Buy Google Play Recharge Code** inline link button configurable via `/admin` → **📝 Texts & Links** or `/setguide <amazon|gpay> <https://...|clear>`
   - Dedicated **Admin Pricing Panel** (`/admin` → **💰 Set Prices** or `/setprice`) to set and toggle prices for **Monthly** (customizable days, default 30d) and **One-Time** (lifetime, no expiry) subscriptions
   - Admin-editable **Start Text**, **Help Text**, **Buy Header**, **Payment Instructions**, **Amazon How-to-Buy Link**, **Google Play How-to-Buy Link**, and **Support Welcome Text** inside `/admin` → **📝 Texts & Links**
-  - Dedicated Admin Review Channel (`PAYMENT_CHANNEL_ID` or `/setpaychannel`) with one-tap **✅ Verify & Send Join Link** and **❌ Reject** buttons, issuing true `member_limit=1` invite links (member-only access, never worker controls)
-  - Automated expiry analyzer: sends 24h renewal warning DM and automatically kicks expired monthly members; skips one-time lifetime members safely
+  - Dedicated Admin Review Channel (`PAYMENT_CHANNEL_ID` or `/setpaychannel`) with one-tap **✅ Verify & Send Join Link**, **❌ Reject**, and **🚫 Revoke Link & Remove Member** buttons (plus `/revoke <user_id>`), issuing tracked `member_limit=1` links that are revoked immediately on Telegram (`revoke_chat_invite_link`) while kicking the user from the group/channel with immediate effect if already joined
+  - Automated expiry analyzer: sends 24h renewal warning DM, revokes unused invite links, and automatically kicks expired monthly members; skips one-time lifetime members safely
 - **Livegram-Style Talk with Admin (`/support`)**:
   - Relays user messages & media to Owner/Admin DMs or a dedicated support group (`/setsupportchat` / `SUPPORT_CHAT_ID`)
   - Admins swipe/reply directly to forwarded messages or tap **💬 Reply**, and can block/unblock abusive users

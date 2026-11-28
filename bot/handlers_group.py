@@ -47,9 +47,10 @@ async def resolve_target(client: Client, m: Message):
 def register(app: Client):
     grp = filters.group
 
-    @app.on_message(grp & filters.command("register"))
+    @app.on_message((grp | filters.channel) & filters.command("register"))
     async def reg(c: Client, m: Message):
-        if not m.from_user or not await is_group_admin(c, m.chat.id, m.from_user.id):
+        is_channel = m.chat.type == enums.ChatType.CHANNEL
+        if not is_channel and (not m.from_user or not await is_group_admin(c, m.chat.id, m.from_user.id)):
             return await m.reply("⛔ Group admins only.")
         protected = bool(m.chat.has_protected_content)
         title = m.chat.title or str(m.chat.id)
@@ -69,8 +70,9 @@ def register(app: Client):
         from . import userbot
         ok, err = await userbot.ensure_in_group(c, m.chat.id)
         note = "Helper account added as admin ✅" if ok else f"Helper account: {utils.esc(err)}"
+        label = "Channel" if is_channel else "Group"
         await m.reply(
-            "✅ Group registered. Authorised workers can now control 'Restrict saving content' from my DM.\n" + note
+            f"✅ {label} registered. Paid subscriptions, instant link revocation, and worker controls are ready.\n" + note
         )
 
     @app.on_message(grp & filters.command("status"))

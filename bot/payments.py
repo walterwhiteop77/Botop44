@@ -207,7 +207,7 @@ def review_card_kb(req_id: str):
 
 
 def approved_card_kb(chat_id: int, user_id: int):
-    return M([[B("🚫 Revoke & Remove Member", callback_data=f"payadm:revoke:{chat_id}:{user_id}")]])
+    return M([[B("🚫 Revoke Link & Remove Member", callback_data=f"payadm:revoke:{chat_id}:{user_id}")]])
 
 
 def pay_admin_kb(auto_remove: bool, pending_count: int, active_subs: int):
@@ -332,14 +332,17 @@ async def _pay_admin_text() -> tuple[str, M]:
     m_plan = await _ensure_core_plan("monthly")
     o_plan = await _ensure_core_plan("onetime")
     ch_str = f"<code>{ch}</code>" if ch else "<i>Not set (falls back to owner DMs)</i>"
-    guide_url = st.get("redeem_guide_url") or ""
-    guide_str = f"<code>{utils.esc(guide_url)}</code>" if guide_url else "<i>Not set</i>"
+    amz_url = st.get("amazon_guide_url") or ""
+    gpay_url = st.get("gpay_guide_url") or ""
+    amz_str = f"<code>{utils.esc(utils.clip(amz_url, 38))}</code>" if amz_url else "<i>Not set</i>"
+    gpay_str = f"<code>{utils.esc(utils.clip(gpay_url, 38))}</code>" if gpay_url else "<i>Not set</i>"
     text = (
         "💳 <b>Payments &amp; Subscriptions</b>\n\n"
         f"Monthly Price: <b>{utils.esc(m_plan.get('price', '₹299'))}</b> ({int(m_plan.get('days') or 30)}d)\n"
         f"One-Time Price: <b>{utils.esc(o_plan.get('price', '₹999'))}</b> (Lifetime)\n"
         f"Enabled MBBS Years: <b>{enabled_courses}/4</b>\n"
-        f"Redeem Guide Link: {guide_str}\n"
+        f"Amazon Guide Link: {amz_str}\n"
+        f"Google Play Guide Link: {gpay_str}\n"
         f"Review Channel: {ch_str}\n"
         f"Pending Requests: <b>{pending}</b> • Active Members: <b>{active_subs}</b>\n"
         f"Auto-Remove Expired Monthly: <b>{'ON' if auto_rem else 'OFF'}</b>\n\n"
@@ -465,6 +468,35 @@ async def _grant_membership_and_send_link(bot: Client, req: dict, admin_uid: int
         return False, f"Could not create single-use invite link (bot needs 'Invite Users via Link' admin right): {e}", None
 
     keep_started = existing and existing.get("status") == "active" and existing.get("started_at")
+
+    expiry_note = (
+        "You have permanent member access (One-Time Subscription — no expiry)."
+        if is_lifetime
+        else "You are added as a regular member and will be removed automatically when your subscription ends."
+    )
+    course_line = f"Course: <b>{utils.esc(req['course_name'])}</b>\n" if req.get("course_name") else ""
+    dm_text = (
+        "🎉 <b>Payment Verified — Membership Active!</b>\n\n"
+        f"{course_line}"
+        f"Group: <b>{utils.esc(req.get('chat_title') or chat_id)}</b>\n"
+        f"Plan: <b>{utils.esc(req['plan_name'])}</b> ({_dur_label(days)})\n"
+        f"Expires: <code>{exp_str}</code>\n\n"
+        f"🔗 <b>Your Single-User Join Link</b> (valid once, expires in 24h):\n{invite_url}\n\n"
+        f"<i>Do not share this link — it works for 1 user only. {expiry_note}</i>"
+    )
+    dm_msg_id = None
+    dm_err = None
+    try:
+        sent_dm = await bot.send_message(
+            user_id,
+            dm_text,
+            reply_markup=M([[B("📋 My Subscription", callback_data="pay:my")]]),
+        )
+        dm_msg_id = getattr(sent_dm, "id", None)
+    except Exception as e:
+        dm_err = e
+        log.warning("Could not DM invite link to %s: %s", user_id, e)
+
     await db.subscriptions.update_one(
         {"chat_id": chat_id, "user_id": user_id},
         {
@@ -483,64 +515,214 @@ async def _grant_membership_and_send_link(bot: Client, req: dict, admin_uid: int
                 "fail_count": 0,
                 "next_try": None,
                 "approved_by": admin_uid,
-            }
+                "invite_link": invite_url,
+                "invite_revoked": False,
+                "invite_revoked_at": None,
+                "invite_dm_msg_id": dm_msg_id,
+            },
+            "$addToSet": {"invite_links": invite_url},
         },
         upsert=True,
+    )
+    await db.payment_requests.update_one(
+        {"req_id": req["req_id"]},
+        {
+            "$set": {
+                "invite_link": invite_url,
+                "invite_revoked": False,
+                "invite_dm_msg_id": dm_msg_id,
+            }
+        },
     )
     dur_log = "lifetime" if is_lifetime else f"+{days}d"
     await db.log("pay_approved", admin_uid, extra=f"{req['req_id']} user={user_id} {dur_log}", chat_id=chat_id)
 
-    expiry_note = (
-        "You have permanent member access (One-Time Subscription — no expiry)."
-        if is_lifetime
-        else "You are added as a regular member and will be removed automatically when your subscription ends."
-    )
-    course_line = f"Course: <b>{utils.esc(req['course_name'])}</b>\n" if req.get("course_name") else ""
-    dm_text = (
-        "🎉 <b>Payment Verified — Membership Active!</b>\n\n"
-        f"{course_line}"
-        f"Group: <b>{utils.esc(req.get('chat_title') or chat_id)}</b>\n"
-        f"Plan: <b>{utils.esc(req['plan_name'])}</b> ({_dur_label(days)})\n"
-        f"Expires: <code>{exp_str}</code>\n\n"
-        f"🔗 <b>Your Single-User Join Link</b> (valid once, expires in 24h):\n{invite_url}\n\n"
-        f"<i>Do not share this link — it works for 1 user only. {expiry_note}</i>"
-    )
-    try:
-        await bot.send_message(
-            user_id,
-            dm_text,
-            reply_markup=M([[B("📋 My Subscription", callback_data="pay:my")]]),
-        )
-    except Exception as e:
-        log.warning("Could not DM invite link to %s: %s", user_id, e)
+    if dm_err:
         return True, f"Subscription activated ({exp_str}), but user blocked DM. Link: {invite_url}", exp_str
 
     return True, f"Activated ({exp_str}) & single-use link sent to user.", exp_str
 
 
-async def _remove_member_from_group(bot: Client, chat_id: int, user_id: int) -> tuple[bool, str | None]:
-    """Remove an expired subscriber from the group (kick via ban + unban so they can renew later)."""
+async def _revoke_invite_links(bot: Client, chat_id: int, user_id: int) -> tuple[int, list[str]]:
+    """Instantly revoke every tracked single-use invite link issued to (chat_id, user_id)."""
+    links: list[str] = []
+    sub = await db.subscriptions.find_one({"chat_id": chat_id, "user_id": user_id})
+    if sub:
+        if sub.get("invite_link"):
+            links.append(sub["invite_link"])
+        for u in sub.get("invite_links") or []:
+            if u:
+                links.append(u)
+    async for req in db.payment_requests.find(
+        {"chat_id": chat_id, "user_id": user_id, "invite_link": {"$exists": True}}
+    ):
+        u = req.get("invite_link")
+        if u:
+            links.append(u)
+
+    # Deduplicate while preserving order
+    unique_links: list[str] = []
+    seen = set()
+    for u in links:
+        if u and u not in seen:
+            seen.add(u)
+            unique_links.append(u)
+
+    revoked_count = 0
+    failed: list[str] = []
+    for link in unique_links:
+        try:
+            await bot.revoke_chat_invite_link(chat_id, link)
+            revoked_count += 1
+        except Exception as e:
+            err_s = str(e).upper()
+            if any(tok in err_s for tok in ("INVITE_HASH_EXPIRED", "INVITE_REVOKED", "INVITE_HASH_INVALID", "INVITE_REQUEST_SENT")):
+                revoked_count += 1
+            else:
+                log.warning("Failed revoking invite link %s in %s: %s", link, chat_id, e)
+                failed.append(f"{link}: {e}")
+    return revoked_count, failed
+
+
+async def _remove_member_from_group(
+    bot: Client,
+    chat_id: int,
+    user_id: int,
+    keep_banned: bool = False,
+) -> tuple[bool, str | None]:
+    """Remove a subscriber from the group/channel immediately.
+
+    By default kicks via ban + unban so they can renew later; set keep_banned=True as a failsafe
+    when an invite link could not be revoked so the user still cannot rejoin.
+    """
     if await utils.is_admin(user_id):
         return True, "skipped_bot_admin"
+    is_participant = True
     try:
         mem = await bot.get_chat_member(chat_id, user_id)
         if mem.status in (enums.ChatMemberStatus.OWNER, enums.ChatMemberStatus.ADMINISTRATOR):
             return True, "skipped_group_admin"
         if mem.status == enums.ChatMemberStatus.LEFT:
-            return True, "already_left"
-    except Exception:
-        pass
+            is_participant = False
+            if not keep_banned:
+                return True, "not_joined"
+        elif mem.status == enums.ChatMemberStatus.BANNED:
+            return True, "already_removed"
+    except Exception as e:
+        err_s = str(e).upper()
+        if "USER_NOT_PARTICIPANT" in err_s:
+            is_participant = False
+            if not keep_banned:
+                return True, "not_joined"
     try:
         await bot.ban_chat_member(chat_id, user_id)
-        await bot.unban_chat_member(chat_id, user_id)
-        return True, None
+        if not keep_banned:
+            await bot.unban_chat_member(chat_id, user_id)
+        return True, "removed" if is_participant else "blocked"
     except Exception as e:
         return False, str(e)
 
 
+async def _revoke_membership_and_links(
+    bot: Client,
+    chat_id: int,
+    user_id: int,
+    admin_uid: int,
+) -> tuple[bool, str]:
+    """Instantly revoke all join links for (chat_id, user_id) AND immediately remove the user if present."""
+    now = db.now()
+    sub = await db.subscriptions.find_one({"chat_id": chat_id, "user_id": user_id})
+    title = (sub or {}).get("chat_title") or str(chat_id)
+    dm_msg_ids: list[int] = []
+    if sub and sub.get("invite_dm_msg_id"):
+        dm_msg_ids.append(int(sub["invite_dm_msg_id"]))
+    async for req in db.payment_requests.find(
+        {"chat_id": chat_id, "user_id": user_id, "invite_dm_msg_id": {"$exists": True}}
+    ):
+        mid = req.get("invite_dm_msg_id")
+        if mid and int(mid) not in dm_msg_ids:
+            dm_msg_ids.append(int(mid))
+
+    # 1. Instantly revoke every tracked channel/group invite link
+    revoked_count, failed_links = await _revoke_invite_links(bot, chat_id, user_id)
+
+    # 2. Immediately remove user from the group/channel (if link revoke failed, keep banned as failsafe)
+    ok_remove, rem_note = await _remove_member_from_group(
+        bot, chat_id, user_id, keep_banned=bool(failed_links)
+    )
+
+    # 3. Persist revoked state on subscription and payment requests
+    await db.subscriptions.update_one(
+        {"chat_id": chat_id, "user_id": user_id},
+        {
+            "$set": {
+                "status": "revoked",
+                "removed_at": now,
+                "invite_revoked": True,
+                "invite_revoked_at": now,
+                "invite_links": [],
+                "revoked_by": admin_uid,
+            }
+        },
+        upsert=False,
+    )
+    await db.payment_requests.update_many(
+        {"chat_id": chat_id, "user_id": user_id, "status": "approved"},
+        {"$set": {"invite_revoked": True, "revoked_at": now, "revoked_by": admin_uid}},
+    )
+    await db.log(
+        "sub_revoked",
+        admin_uid,
+        extra=f"user={user_id} links_revoked={revoked_count} links_failed={len(failed_links)} member={rem_note}",
+        chat_id=chat_id,
+    )
+
+    # 4. Scrub the old invite link message in user's DM and notify them
+    for mid in dm_msg_ids:
+        try:
+            await bot.edit_message_text(
+                user_id,
+                mid,
+                f"🚫 <b>Join Link Revoked</b>\n\n"
+                f"Your access and join link for <b>{utils.esc(title)}</b> have been revoked by an admin.",
+            )
+        except Exception:
+            try:
+                await bot.delete_messages(user_id, mid)
+            except Exception:
+                pass
+    if rem_note not in ("skipped_bot_admin", "skipped_group_admin"):
+        try:
+            await bot.send_message(
+                user_id,
+                f"🚫 <b>Membership Revoked</b>\n\n"
+                f"Your subscription for <b>{utils.esc(title)}</b> was revoked by an admin. "
+                "Your join link has been disabled immediately and access to the group/channel has been removed.\n"
+                "Tap <b>Talk with Admin</b> if you think this was a mistake.",
+                reply_markup=M([[B("💬 Talk with Admin", callback_data="sup:start")]]),
+            )
+        except Exception:
+            pass
+
+    link_summary = (
+        f"{revoked_count} invite link(s) revoked"
+        if not failed_links
+        else f"{revoked_count} link(s) revoked, {len(failed_links)} failed (user banned as failsafe)"
+    )
+    if not ok_remove:
+        return False, f"{link_summary}; member removal failed: {rem_note}"
+    if rem_note == "removed":
+        return True, f"Removed from group/channel immediately & {link_summary}."
+    if rem_note == "not_joined":
+        return True, f"User had not joined yet & {link_summary}."
+    if rem_note == "blocked":
+        return True, f"User blocked from joining & {link_summary}."
+    return True, f"Member status: {rem_note or 'removed'} & {link_summary}."
+
+
 # ---------- background expiry analyzer ----------
 async def check_expired_subscriptions(bot: Client):
-    """Analyze active subscriptions: send 24h renewal warnings and remove expired monthly members."""
+    """Analyze active subscriptions: send 24h renewal warnings, revoke old links, and remove expired monthly members."""
     st = await db.get_settings()
     now = db.now()
 
@@ -582,11 +764,22 @@ async def check_expired_subscriptions(bot: Client):
     ch_id = int(st.get("payment_channel_id") or 0)
     async for sub in db.subscriptions.find(query):
         cid, uid = sub["chat_id"], sub["user_id"]
+        await _revoke_invite_links(bot, cid, uid)
         ok, note = await _remove_member_from_group(bot, cid, uid)
         if ok:
             await db.subscriptions.update_one(
                 {"_id": sub["_id"]},
-                {"$set": {"status": "expired", "removed_at": now, "fail_count": 0, "next_try": None}},
+                {
+                    "$set": {
+                        "status": "expired",
+                        "removed_at": now,
+                        "invite_revoked": True,
+                        "invite_revoked_at": now,
+                        "invite_links": [],
+                        "fail_count": 0,
+                        "next_try": None,
+                    }
+                },
             )
             await db.log("sub_expired_removed", None, extra=f"user={uid} {note or 'kicked'}", chat_id=cid)
             title = utils.esc(sub.get("chat_title") or cid)
@@ -1043,6 +1236,31 @@ def register(bot: Client):
         await db.log("setting", uid, extra={key: val or "cleared"})
         await m.reply(f"✅ <b>{label}</b> 'How to Buy' link updated to: <code>{utils.esc(val) or '(cleared)'}</code>")
 
+    @bot.on_message(filters.private & filters.command("revoke"))
+    async def revoke_sub_cmd(_, m: Message):
+        uid = m.from_user.id
+        if not await utils.is_admin(uid):
+            return await m.reply("⛔ Admins only.")
+        STATE.pop(uid, None)
+        if len(m.command) < 2 or not m.command[1].isdigit():
+            return await m.reply(
+                "Usage: <code>/revoke &lt;user_id&gt; [chat_id]</code>\n"
+                "Instantly revokes the user's join link(s) and removes them from the group/channel immediately."
+            )
+        target_uid = int(m.command[1])
+        chat_filter = {"user_id": target_uid}
+        if len(m.command) >= 3 and m.command[2].lstrip("-").isdigit():
+            chat_filter["chat_id"] = int(m.command[2])
+        subs = [s async for s in db.subscriptions.find(chat_filter)]
+        if not subs:
+            return await m.reply(f"❌ No subscription found for user <code>{target_uid}</code>.")
+        lines = []
+        for s in subs:
+            ok, summary = await _revoke_membership_and_links(bot, s["chat_id"], target_uid, uid)
+            icon = "✅" if ok else "⚠️"
+            lines.append(f"{icon} <b>{utils.esc(s.get('chat_title') or s['chat_id'])}</b>: {utils.esc(summary)}")
+        await m.reply(f"🚫 <b>Revoke Result for</b> <code>{target_uid}</code>\n\n" + "\n".join(lines))
+
     # ---------- user payment callbacks (pay:*) ----------
     @bot.on_callback_query(filters.regex(r"^pay:"))
     async def pay_cb(_, q: CallbackQuery):
@@ -1252,16 +1470,13 @@ def register(bot: Client):
 
         if action == "revoke" and len(parts) >= 4:
             cid, target_uid = int(parts[2]), int(parts[3])
-            ok, err = await _remove_member_from_group(bot, cid, target_uid)
-            await db.subscriptions.update_one(
-                {"chat_id": cid, "user_id": target_uid},
-                {"$set": {"status": "revoked", "removed_at": db.now()}},
-            )
-            await db.log("sub_revoked", uid, extra=f"user={target_uid}", chat_id=cid)
-            await utils.safe_answer(q, "Member removed" if ok else f"Marked revoked ({err})", show_alert=True)
+            ok, summary = await _revoke_membership_and_links(bot, cid, target_uid, uid)
+            await utils.safe_answer(q, utils.clip(summary, 190), show_alert=True)
             return await utils.safe_edit(
                 q.message,
-                (q.message.text or "") + f"\n\n🚫 Revoked by {utils.esc(q.from_user.first_name or uid)}",
+                (q.message.text or "")
+                + f"\n\n🚫 <b>REVOKED</b> by {utils.esc(q.from_user.first_name or uid)}\n"
+                + f"<i>{utils.esc(summary)}</i>",
                 reply_markup=None,
             )
 
